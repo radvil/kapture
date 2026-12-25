@@ -6,6 +6,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

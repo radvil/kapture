@@ -1,1 +1,10 @@
+pub mod adapter;
+pub mod adapters;
+pub mod config;
 pub mod doctor;
+pub mod error;
+pub mod lock;
+pub mod progress;
+pub mod snapshot;
+pub mod state;
+pub mod storage;
