@@ -4,6 +4,7 @@ pub mod config;
 pub mod doctor;
 pub mod error;
 pub mod lock;
+pub mod ops;
 pub mod progress;
 pub mod snapshot;
 pub mod state;

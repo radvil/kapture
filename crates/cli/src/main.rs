@@ -1,5 +1,9 @@
 use clap::{Parser, Subcommand};
+use inquire::{Confirm, Select};
 use kapture_core::doctor::{self, CheckStatus, DoctorReport};
+use kapture_core::ops::{self, ApplyReport, LimitAction, LimitPrompter, SaveOutcome};
+use kapture_core::progress::{ProgressEvent, ProgressSink};
+use kapture_core::storage::Store;
 use std::process::ExitCode;
 
 #[derive(Parser, Debug)]
@@ -13,25 +17,106 @@ struct Cli {
 enum Command {
     /// Check Plasma version, required commands, and login manager availability.
     Doctor,
+    /// Save the current setup as a named snapshot.
+    Save {
+        /// Snapshot name (lowercase letters, digits, '-' or '_')
+        name: String,
+        /// Description
+        #[arg(short = 'd', long)]
+        description: Option<String>,
+    },
+    /// List snapshots.
+    List,
+    /// Show snapshot details.
+    Show {
+        name: String,
+        /// Print raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a snapshot.
+    Remove { name: String },
+    /// Update a snapshot with the current setup (keeps name and creation date).
+    Update { name: String },
+    /// Apply a snapshot.
+    Apply {
+        name: String,
+        /// Print planned changes only
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Pin a snapshot.
+    Pin { name: String },
+    /// Unpin a snapshot.
+    Unpin { name: String },
+    /// Rename a snapshot.
+    Rename { old: String, new: String },
+    /// Copy a snapshot.
+    Copy { name: String, new: String },
+}
+
+struct CliPrompter;
+
+impl LimitPrompter for CliPrompter {
+    fn confirm_delete_oldest(&self, oldest_name: &str, new_name: &str) -> LimitAction {
+        let prompt = format!(
+            "Snapshot limit reached. Delete oldest unpinned snapshot '{oldest_name}' to save '{new_name}'?"
+        );
+        let ok = Confirm::new(&prompt)
+            .with_default(false)
+            .prompt()
+            .unwrap_or(false);
+        if ok {
+            LimitAction::DeleteOldestUnpinned
+        } else {
+            LimitAction::Cancel
+        }
+    }
+}
+
+struct CliProgress;
+
+impl ProgressSink for CliProgress {
+    fn on_progress(&self, event: ProgressEvent) {
+        match event {
+            ProgressEvent::Info(msg) => println!("[info] {msg}"),
+            ProgressEvent::Step { category, message } => println!("[{category}] {message}"),
+            ProgressEvent::Warning(msg) => eprintln!("[warn] {msg}"),
+        }
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Doctor => {
+            run_doctor();
+            Ok(())
+        }
+        Command::Save { name, description } => run_save(&name, description),
+        Command::List => run_list(),
+        Command::Show { name, json } => run_show(&name, json),
+        Command::Remove { name } => run_remove(&name),
+        Command::Update { name } => run_update(&name),
+        Command::Apply { name, dry_run } => run_apply(&name, dry_run),
+        Command::Pin { name } => run_pin(&name, true),
+        Command::Unpin { name } => run_pin(&name, false),
+        Command::Rename { old, new } => run_rename(&old, &new),
+        Command::Copy { name, new } => run_copy(&name, &new),
+    };
 
-    match cli.command {
-        Command::Doctor => run_doctor(),
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::from(1)
+        }
     }
 }
 
-fn run_doctor() -> ExitCode {
+fn run_doctor() {
     let report = doctor::run_doctor();
     print_report(&report);
-
-    if report.is_ready() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
 }
 
 fn print_report(report: &DoctorReport) {
@@ -69,4 +154,345 @@ fn print_report(report: &DoctorReport) {
     } else {
         println!("Status: missing required dependencies; install/fix missing items before using kapture.");
     }
+}
+
+fn store() -> Result<Store, kapture_core::error::CoreError> {
+    Store::discover()
+}
+
+fn run_save(name: &str, description: Option<String>) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let (existing, _) = ops::list_snapshots(&store)?;
+    let cfg = store.load_config()?;
+    if u32::try_from(existing.len()).unwrap_or(u32::MAX) >= cfg.max_snapshots
+        && !ops::has_unpinned(&existing)
+    {
+        println!(
+            "Cannot save: all snapshots are pinned and the limit ({}) is reached. No changes made.",
+            cfg.max_snapshots
+        );
+        return Ok(());
+    }
+    match ops::save_snapshot(&store, name, description, false, &CliPrompter, &CliProgress) {
+        Ok(outcome) => {
+            print_save_outcome(&outcome);
+            Ok(())
+        }
+        Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
+            println!("Snapshot limit reached ({limit}). No changes made.");
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn print_save_outcome(outcome: &SaveOutcome) {
+    println!("Saved snapshot '{}'.", outcome.saved.name);
+    if let Some(desc) = &outcome.saved.description {
+        println!("Description: {desc}");
+    }
+    println!("Created: {}", outcome.saved.created_at);
+    println!("Categories: {}", outcome.saved.categories.len());
+    if let Some(oldest) = &outcome.removed_oldest {
+        println!("Removed oldest unpinned snapshot: {oldest}");
+    }
+}
+
+fn run_list() -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let (snapshots, last_applied) = ops::list_snapshots(&store)?;
+    if snapshots.is_empty() {
+        println!("No snapshots.");
+        return Ok(());
+    }
+
+    println!(
+        "{:<20} {:<8} {:<25} {:<25} DESCRIPTION",
+        "NAME", "PIN", "CREATED", "UPDATED"
+    );
+    for s in snapshots {
+        let marker = if last_applied.as_deref() == Some(&s.name) {
+            "*"
+        } else {
+            " "
+        };
+        let pin = if s.pinned { "yes" } else { "no" };
+        let desc = s.description.unwrap_or_default();
+        println!(
+            "{}{:<19} {:<8} {:<25} {:<25} {}",
+            marker, s.name, pin, s.created_at, s.updated_at, desc
+        );
+    }
+    if let Some(last) = last_applied {
+        println!();
+        println!("* last applied: {last}");
+    }
+    Ok(())
+}
+
+fn run_show(name: &str, json: bool) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let snapshot = ops::show_snapshot(&store, name)?;
+    if json {
+        let text = serde_json::to_string_pretty(&snapshot).map_err(|e| {
+            kapture_core::error::CoreError::io("stdout", std::io::Error::other(e.to_string()))
+        })?;
+        println!("{text}");
+        return Ok(());
+    }
+
+    println!("Name: {}", snapshot.name);
+    println!(
+        "Description: {}",
+        snapshot.description.clone().unwrap_or_default()
+    );
+    println!("Created: {}", snapshot.created_at);
+    println!("Updated: {}", snapshot.updated_at);
+    println!("Pinned: {}", snapshot.pinned);
+    println!("Schema version: {}", snapshot.schema_version);
+    println!("Categories ({}):", snapshot.categories.len());
+    for (id, value) in &snapshot.categories {
+        println!("- {id}: {}", summarize_value(value));
+    }
+    Ok(())
+}
+
+fn summarize_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut parts = Vec::new();
+            for (k, v) in map.iter().take(4) {
+                parts.push(format!("{k}={}", short_value(v)));
+            }
+            if map.len() > 4 {
+                parts.push("...".to_owned());
+            }
+            parts.join(", ")
+        }
+        _ => short_value(value),
+    }
+}
+
+fn short_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => "null".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn run_remove(name: &str) -> Result<(), kapture_core::error::CoreError> {
+    let ok = Confirm::new(&format!("Remove snapshot '{name}'?"))
+        .with_default(false)
+        .prompt()
+        .unwrap_or(false);
+    if !ok {
+        println!("Cancelled.");
+        return Ok(());
+    }
+    let store = store()?;
+    ops::remove_snapshot(&store, name)?;
+    println!("Removed snapshot '{name}'.");
+    Ok(())
+}
+
+fn run_update(name: &str) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let snapshot = ops::update_snapshot(&store, name, &CliProgress)?;
+    println!("Updated snapshot '{}'.", snapshot.name);
+    println!("Updated at: {}", snapshot.updated_at);
+    println!("Categories: {}", snapshot.categories.len());
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "combined M2.2+M3.1 interactive apply flow; split in follow-up refactor"
+)]
+fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+
+    if !dry_run {
+        let choice = Select::new(
+            "Before applying, save current setup?",
+            vec!["Skip", "Save current setup"],
+        )
+        .prompt()
+        .unwrap_or("Skip");
+
+        if choice == "Save current setup" {
+            let (existing, _) = ops::list_snapshots(&store)?;
+            let cfg = store.load_config()?;
+            let at_limit = u32::try_from(existing.len()).unwrap_or(u32::MAX) >= cfg.max_snapshots;
+            if at_limit {
+                let oldest_unpinned = existing
+                    .iter()
+                    .filter(|s| !s.pinned)
+                    .min_by(|a, b| a.created_at.cmp(&b.created_at).then(a.name.cmp(&b.name)));
+                match oldest_unpinned {
+                    None => {
+                        println!("Cannot save: all snapshots are pinned and the limit ({}) is reached. No changes made.", cfg.max_snapshots);
+                        return Ok(());
+                    }
+                    Some(oldest) if oldest.name == name => {
+                        let action = Select::new(
+                            "Cannot auto-delete oldest unpinned snapshot because it is the one being applied. What do you want to do?",
+                            vec!["Skip saving and apply", "Cancel apply"],
+                        )
+                        .prompt()
+                        .unwrap_or("Cancel apply");
+                        if action == "Cancel apply" {
+                            println!("Cancelled.");
+                            return Ok(());
+                        }
+                        // skip saving, continue to apply
+                    }
+                    Some(_) => {
+                        // proceed to prompt for name and save (save will ask about deleting oldest)
+                        let save_name = inquire::Text::new("Snapshot name:")
+                            .prompt()
+                            .unwrap_or_default();
+                        let save_desc = inquire::Text::new("Description (optional):")
+                            .prompt()
+                            .ok()
+                            .filter(|s| !s.trim().is_empty());
+                        if save_name.trim().is_empty() {
+                            println!("Save skipped (no name).");
+                        } else {
+                            match ops::save_snapshot(
+                                &store,
+                                save_name.trim(),
+                                save_desc,
+                                false,
+                                &CliPrompter,
+                                &CliProgress,
+                            ) {
+                                Ok(out) => print_save_outcome(&out),
+                                Err(kapture_core::error::CoreError::SnapshotLimitReached {
+                                    limit,
+                                }) => {
+                                    println!("Snapshot limit reached ({limit}). No changes made.");
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    eprintln!("Save failed: {e}");
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let save_name = inquire::Text::new("Snapshot name:")
+                    .prompt()
+                    .unwrap_or_default();
+                let save_desc = inquire::Text::new("Description (optional):")
+                    .prompt()
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                if save_name.trim().is_empty() {
+                    println!("Save skipped (no name).");
+                } else {
+                    match ops::save_snapshot(
+                        &store,
+                        save_name.trim(),
+                        save_desc,
+                        false,
+                        &CliPrompter,
+                        &CliProgress,
+                    ) {
+                        Ok(out) => print_save_outcome(&out),
+                        Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
+                            println!("Snapshot limit reached ({limit}). No changes made.");
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            eprintln!("Save failed: {e}");
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let report = ops::apply_snapshot(&store, name, dry_run, &CliProgress)?;
+    print_apply_report(&report);
+    Ok(())
+}
+
+fn print_apply_report(report: &ApplyReport) {
+    println!();
+    if report.dry_run {
+        println!("Dry run for snapshot '{}':", report.snapshot_name);
+    } else {
+        println!("Apply report for snapshot '{}':", report.snapshot_name);
+    }
+
+    let mut applied = 0usize;
+    let mut fallback = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+
+    for item in &report.items {
+        let status = match item.status {
+            kapture_core::adapter::OutcomeStatus::Applied => {
+                applied += 1;
+                "applied"
+            }
+            kapture_core::adapter::OutcomeStatus::Fallback => {
+                fallback += 1;
+                "fallback"
+            }
+            kapture_core::adapter::OutcomeStatus::Skipped => {
+                skipped += 1;
+                "skipped"
+            }
+            kapture_core::adapter::OutcomeStatus::Failed => {
+                failed += 1;
+                "failed"
+            }
+        };
+        println!("- {:<20} {:<9} {}", item.category, status, item.message);
+        for issue in &item.issues {
+            println!("  issue: {}", issue.message);
+        }
+    }
+
+    println!();
+    println!(
+        "Summary: {applied} applied, {fallback} fell back, {failed} failed, {skipped} skipped"
+    );
+    let partial = fallback > 0 || failed > 0 || skipped > 0;
+    if report.dry_run {
+        println!("Dry run only: no changes applied.");
+    } else {
+        println!("Partial: {}", if partial { "yes" } else { "no" });
+        println!("Last applied state updated.");
+    }
+}
+
+fn run_pin(name: &str, pinned: bool) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let snapshot = ops::pin_snapshot(&store, name, pinned)?;
+    if pinned {
+        println!("Pinned snapshot '{}'.", snapshot.name);
+    } else {
+        println!("Unpinned snapshot '{}'.", snapshot.name);
+    }
+    Ok(())
+}
+
+fn run_rename(old: &str, new: &str) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let snapshot = ops::rename_snapshot(&store, old, new)?;
+    println!("Renamed snapshot to '{}'.", snapshot.name);
+    Ok(())
+}
+
+fn run_copy(name: &str, new: &str) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let outcome = ops::copy_snapshot(&store, name, new, &CliPrompter)?;
+    print_save_outcome(&outcome);
+    Ok(())
 }

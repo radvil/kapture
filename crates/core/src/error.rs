@@ -30,6 +30,9 @@ pub enum CoreError {
 
     #[error("operation lock is already held: {path}")]
     Locked { path: PathBuf },
+
+    #[error("cannot delete source snapshot '{name}' to make room (limit {limit}); choose another unpinned snapshot or cancel")]
+    CannotDeleteSource { name: String, limit: u32 },
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
