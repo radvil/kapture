@@ -53,6 +53,14 @@ enum Command {
     Rename { old: String, new: String },
     /// Copy a snapshot.
     Copy { name: String, new: String },
+    /// Show last applied snapshot and whether setup changed since.
+    Status,
+    /// Show differences from current setup or another snapshot.
+    Diff { name: String, other: Option<String> },
+    /// Check snapshot resources/values without applying.
+    Check { name: String },
+    /// Reset to KDE defaults for all categories.
+    Reset,
 }
 
 struct CliPrompter;
@@ -103,6 +111,10 @@ fn main() -> ExitCode {
         Command::Unpin { name } => run_pin(&name, false),
         Command::Rename { old, new } => run_rename(&old, &new),
         Command::Copy { name, new } => run_copy(&name, &new),
+        Command::Status => run_status(),
+        Command::Diff { name, other } => run_diff(&name, other.as_deref()),
+        Command::Check { name } => run_check(&name),
+        Command::Reset => run_reset(),
     };
 
     match result {
@@ -435,25 +447,29 @@ fn print_apply_report(report: &ApplyReport) {
     let mut skipped = 0usize;
 
     for item in &report.items {
-        let status = match item.status {
+        let (status, color) = match item.status {
             kapture_core::adapter::OutcomeStatus::Applied => {
                 applied += 1;
-                "applied"
+                ("applied", "\x1b[32m")
             }
             kapture_core::adapter::OutcomeStatus::Fallback => {
                 fallback += 1;
-                "fallback"
+                ("fallback", "\x1b[33m")
             }
             kapture_core::adapter::OutcomeStatus::Skipped => {
                 skipped += 1;
-                "skipped"
+                ("skipped", "")
             }
             kapture_core::adapter::OutcomeStatus::Failed => {
                 failed += 1;
-                "failed"
+                ("failed", "\x1b[31m")
             }
         };
-        println!("- {:<20} {:<9} {}", item.category, status, item.message);
+        let reset = if color.is_empty() { "" } else { "\x1b[0m" };
+        println!(
+            "- {:<20} {}{:<9}{} {}",
+            item.category, color, status, reset, item.message
+        );
         for issue in &item.issues {
             println!("  issue: {}", issue.message);
         }
@@ -494,5 +510,111 @@ fn run_copy(name: &str, new: &str) -> Result<(), kapture_core::error::CoreError>
     let store = store()?;
     let outcome = ops::copy_snapshot(&store, name, new, &CliPrompter)?;
     print_save_outcome(&outcome);
+    Ok(())
+}
+
+fn run_status() -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let report = ops::status(&store, &CliProgress)?;
+    match report.last_applied {
+        Some(last) => {
+            println!("Last applied: {}", last.snapshot_name);
+            println!("Applied at: {}", last.applied_at);
+            println!("Partial: {}", if last.partial { "yes" } else { "no" });
+            match report.changed_since_last_apply {
+                Some(true) => println!("Changed since last apply: yes"),
+                Some(false) => println!("Changed since last apply: no"),
+                None => {
+                    println!("Changed since last apply: unknown (snapshot missing or unavailable)");
+                }
+            }
+        }
+        None => println!("No snapshot has been applied yet."),
+    }
+    Ok(())
+}
+
+fn run_diff(name: &str, other: Option<&str>) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let entries = ops::diff_snapshots(&store, name, other, &CliProgress)?;
+    let target = other.unwrap_or("<current setup>");
+    println!("Diff: {name} vs {target}");
+    let mut changed = 0usize;
+    for e in entries {
+        if e.changed {
+            changed += 1;
+            println!("- {:<20} changed  {}", e.category, e.details);
+        } else {
+            println!("- {:<20} same", e.category);
+        }
+    }
+    println!();
+    println!("Changed categories: {changed}");
+    Ok(())
+}
+
+fn run_check(name: &str) -> Result<(), kapture_core::error::CoreError> {
+    let store = store()?;
+    let items = ops::check_snapshot(&store, name)?;
+    println!("Check snapshot '{name}' (value/structure checks; does not verify installed packages/resources on disk):");
+    let mut issues = 0usize;
+    for item in items {
+        if item.issues.is_empty() {
+            println!("- {:<20} ok", item.category);
+        } else {
+            issues += item.issues.len();
+            println!("- {:<20} {} issue(s)", item.category, item.issues.len());
+            for issue in item.issues {
+                println!("  issue: {}", issue.message);
+            }
+        }
+    }
+    println!();
+    println!("Total issues: {issues}");
+    Ok(())
+}
+
+fn run_reset() -> Result<(), kapture_core::error::CoreError> {
+    let ok = Confirm::new("Reset all categories to KDE defaults?")
+        .with_default(false)
+        .prompt()
+        .unwrap_or(false);
+    if !ok {
+        println!("Cancelled.");
+        return Ok(());
+    }
+
+    let store = store()?;
+    let choice = Select::new(
+        "Before reset, save current setup?",
+        vec!["Skip", "Save current setup"],
+    )
+    .prompt()
+    .unwrap_or("Skip");
+    if choice == "Save current setup" {
+        let save_name = inquire::Text::new("Snapshot name:")
+            .prompt()
+            .unwrap_or_default();
+        let save_desc = inquire::Text::new("Description (optional):")
+            .prompt()
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        if !save_name.trim().is_empty() {
+            match ops::save_snapshot(
+                &store,
+                save_name.trim(),
+                save_desc,
+                false,
+                &CliPrompter,
+                &CliProgress,
+            ) {
+                Ok(out) => print_save_outcome(&out),
+                Err(e) => eprintln!("Save failed/skipped: {e}"),
+            }
+        }
+    }
+
+    let report = ops::reset_to_defaults(&store, &CliProgress)?;
+    print_apply_report(&report);
     Ok(())
 }

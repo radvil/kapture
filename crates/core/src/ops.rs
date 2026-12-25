@@ -1,5 +1,5 @@
 use crate::adapter::{Issue, Outcome, OutcomeStatus};
-use crate::adapters::appearance::all_appearance_adapters;
+use crate::adapters::all_adapters;
 use crate::error::{CoreError, Result};
 use crate::progress::{ProgressEvent, ProgressSink};
 use crate::snapshot::{is_valid_name, Snapshot, SNAPSHOT_SCHEMA_VERSION};
@@ -56,7 +56,7 @@ pub fn validate_name(name: &str) -> Result<()> {
 
 pub fn capture_current(progress: &dyn ProgressSink) -> Result<BTreeMap<String, Value>> {
     let mut categories = BTreeMap::new();
-    for adapter in all_appearance_adapters() {
+    for adapter in all_adapters() {
         progress.on_progress(ProgressEvent::Step {
             category: adapter.id().to_owned(),
             message: "capturing".to_owned(),
@@ -284,7 +284,7 @@ pub fn apply_snapshot(
     let lock = store.acquire_lock()?;
     let snapshot = store.load_snapshot(name)?;
 
-    let adapters = all_appearance_adapters();
+    let adapters = all_adapters();
     let mut items = Vec::new();
 
     // Validate whole snapshot before changing anything.
@@ -467,4 +467,176 @@ fn summarize_json(value: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusReport {
+    pub last_applied: Option<LastApplied>,
+    pub changed_since_last_apply: Option<bool>,
+}
+
+pub fn status(store: &Store, progress: &dyn ProgressSink) -> Result<StatusReport> {
+    let state = store.load_state()?;
+    let Some(last) = state.last_applied.clone() else {
+        return Ok(StatusReport {
+            last_applied: None,
+            changed_since_last_apply: None,
+        });
+    };
+
+    if last.snapshot_name == "defaults" || last.snapshot_name == "<defaults>" {
+        let current = capture_current(progress)?;
+        let defaults = default_categories();
+        return Ok(StatusReport {
+            last_applied: Some(last),
+            changed_since_last_apply: Some(current != defaults),
+        });
+    }
+
+    let changed = match store.load_snapshot(&last.snapshot_name) {
+        Ok(snapshot) => {
+            let current = capture_current(progress)?;
+            Some(snapshot.categories != current)
+        }
+        Err(CoreError::SnapshotNotFound { .. } | CoreError::InvalidName { .. }) => None,
+        Err(e) => return Err(e),
+    };
+    Ok(StatusReport {
+        last_applied: Some(last),
+        changed_since_last_apply: changed,
+    })
+}
+
+fn default_categories() -> BTreeMap<String, Value> {
+    let mut categories = BTreeMap::new();
+    for adapter in crate::adapters::all_adapters() {
+        categories.insert(adapter.id().to_owned(), adapter.fallback());
+    }
+    categories
+}
+
+#[derive(Debug, Clone)]
+pub struct DiffEntry {
+    pub category: String,
+    pub changed: bool,
+    pub details: String,
+}
+
+pub fn diff_snapshots(
+    store: &Store,
+    name: &str,
+    other: Option<&str>,
+    progress: &dyn ProgressSink,
+) -> Result<Vec<DiffEntry>> {
+    validate_name(name)?;
+    let left = store.load_snapshot(name)?;
+    let right_categories = if let Some(other) = other {
+        validate_name(other)?;
+        store.load_snapshot(other)?.categories
+    } else {
+        capture_current(progress)?
+    };
+    let mut entries = Vec::new();
+    let adapters = crate::adapters::all_adapters();
+    for adapter in adapters {
+        let id = adapter.id().to_owned();
+        let l = left.categories.get(&id);
+        let r = right_categories.get(&id);
+        let changed = l != r;
+        let details = if changed {
+            format!(
+                "left={} right={}",
+                l.map_or_else(|| "missing".to_owned(), summarize_json),
+                r.map_or_else(|| "missing".to_owned(), summarize_json)
+            )
+        } else {
+            "same".to_owned()
+        };
+        entries.push(DiffEntry {
+            category: id,
+            changed,
+            details,
+        });
+    }
+    Ok(entries)
+}
+
+pub fn check_snapshot(store: &Store, name: &str) -> Result<Vec<ApplyItem>> {
+    validate_name(name)?;
+    let snapshot = store.load_snapshot(name)?;
+    let mut items = Vec::new();
+    for adapter in crate::adapters::all_adapters() {
+        let category = adapter.id().to_owned();
+        let Some(saved) = snapshot.categories.get(adapter.id()) else {
+            items.push(ApplyItem {
+                category,
+                status: OutcomeStatus::Skipped,
+                message: "missing category in snapshot".to_owned(),
+                issues: vec![Issue::new("missing category")],
+            });
+            continue;
+        };
+        let issues = adapter.validate(saved);
+        let status = if issues.is_empty() {
+            OutcomeStatus::Applied
+        } else {
+            OutcomeStatus::Failed
+        };
+        let message = if issues.is_empty() {
+            "ok".to_owned()
+        } else {
+            format!("{} issue(s)", issues.len())
+        };
+        items.push(ApplyItem {
+            category,
+            status,
+            message,
+            issues,
+        });
+    }
+    Ok(items)
+}
+
+pub fn reset_to_defaults(store: &Store, progress: &dyn ProgressSink) -> Result<ApplyReport> {
+    let lock = store.acquire_lock()?;
+    let adapters = crate::adapters::all_adapters();
+    let mut items = Vec::new();
+    for adapter in adapters {
+        let category = adapter.id().to_owned();
+        progress.on_progress(ProgressEvent::Step {
+            category: category.clone(),
+            message: "resetting to default".to_owned(),
+        });
+        let fallback = adapter.fallback();
+        let outcome = match adapter.apply(&fallback) {
+            Ok(outcome) => outcome,
+            Err(err) => Outcome::failed(format!("reset error: {err}")),
+        };
+        items.push(ApplyItem {
+            category,
+            status: outcome.status,
+            message: outcome.message,
+            issues: Vec::new(),
+        });
+    }
+    let has_failure = items
+        .iter()
+        .any(|i| matches!(i.status, OutcomeStatus::Failed));
+    let partial = has_failure
+        || items
+            .iter()
+            .any(|i| matches!(i.status, OutcomeStatus::Fallback | OutcomeStatus::Skipped));
+    let state = AppState {
+        last_applied: Some(LastApplied {
+            snapshot_name: "defaults".to_owned(),
+            applied_at: now_rfc3339(),
+            partial,
+        }),
+    };
+    store.save_state(&lock, &state)?;
+    Ok(ApplyReport {
+        snapshot_name: "defaults".to_owned(),
+        dry_run: false,
+        items,
+    })
 }
