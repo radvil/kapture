@@ -1,6 +1,6 @@
-# kdesnap: KDE desktop snapshot tool roadmap
+# kapture: KDE desktop snapshot tool roadmap
 
-Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later · `kdesnap` is a working name
+Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later · `kapture` is a working name
 
 ## Decisions
 
@@ -79,11 +79,11 @@ trait Adapter {
 
 ### Files
 
-- `~/.config/kdesnap/config.json`: settings
-- `~/.local/share/kdesnap/snapshots/<name>.json`: one file per snapshot, with a `schemaVersion`
-- `~/.local/state/kdesnap/state.json`: last applied snapshot and time
+- `~/.config/kapture/config.json`: settings
+- `~/.local/share/kapture/snapshots/<name>.json`: one file per snapshot, with a `schemaVersion`
+- `~/.local/state/kapture/state.json`: last applied snapshot and time
 
-Write to a temporary file and rename it, so an interrupted save cannot corrupt a snapshot. Allow only one `kdesnap` process to change things at a time.
+Write to a temporary file and rename it, so an interrupted save cannot corrupt a snapshot. Allow only one `kapture` process to change things at a time.
 
 ## Libraries and tools
 
