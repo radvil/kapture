@@ -405,7 +405,7 @@ dependencies = [
 name = "kapture-helper"
 version = "0.1.0"
 dependencies = [
- "kapture-core",
+ "serde_json",
 ]
 
 [[package]]

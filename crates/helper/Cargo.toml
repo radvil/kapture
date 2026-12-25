@@ -10,7 +10,7 @@ name = "kapture-helper"
 path = "src/main.rs"
 
 [dependencies]
-kapture-core = { path = "../core" }
+serde_json.workspace = true
 
 [lints]
 workspace = true
