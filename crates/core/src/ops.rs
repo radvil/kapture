@@ -476,6 +476,7 @@ pub fn apply_snapshot(
     store: &Store,
     name: &str,
     dry_run: bool,
+    skip: &[String],
     progress: &dyn ProgressSink,
     shell_hook: &dyn ShellRestartHook,
 ) -> Result<ApplyReport> {
@@ -484,6 +485,36 @@ pub fn apply_snapshot(
     let snapshot = store.load_snapshot(name)?;
     let adapters = all_adapters();
     let planned = planned_adapters(&adapters, &snapshot);
+    let skip_set: std::collections::BTreeSet<String> = skip.iter().cloned().collect();
+    let known_ids: std::collections::BTreeSet<String> =
+        adapters.iter().map(|a| a.id().to_owned()).collect();
+    let unknown: Vec<String> = skip_set
+        .iter()
+        .filter(|id| !known_ids.contains(*id))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return Err(CoreError::Message(format!(
+            "unknown --skip category id(s): {} (known: {})",
+            unknown.join(", "),
+            known_ids.iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let mut skipped_items: Vec<ApplyItem> = Vec::new();
+    let mut planned_kept = Vec::new();
+    for p in planned {
+        if skip_set.contains(&p.0) {
+            skipped_items.push(ApplyItem {
+                category: p.0.clone(),
+                status: OutcomeStatus::Skipped,
+                message: "skipped by --skip".to_owned(),
+                issues: Vec::new(),
+            });
+        } else {
+            planned_kept.push(p);
+        }
+    }
+    let planned = planned_kept;
     let needs_restart_window = !dry_run
         && planned
             .iter()
@@ -523,7 +554,8 @@ pub fn apply_snapshot(
         apply_selected(&planned, &mut items, true, dry_run, progress);
     }
 
-    let items: Vec<ApplyItem> = items.into_iter().flatten().collect();
+    let mut items: Vec<ApplyItem> = items.into_iter().flatten().collect();
+    items.extend(skipped_items);
     if !dry_run {
         let has_failure = items
             .iter()

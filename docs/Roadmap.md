@@ -1,14 +1,16 @@
 # kapture roadmap
 
-Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later
+Plasma 6.8 on Nobara, Wayland · Rust · CLI first
 
 ## Status
 
-- v1 CLI/core/helper milestones (M0-M6) are completed and merged to `main`.
-- Apply overlay milestone 1 is completed and merged to `main` (solid overlay + pluggable loader renderer, verified by the developer on KDE/Wayland via `show-loader`/apply).
-- Self-update (`kapture upgrade`) is merged to `main`; the next tagged release (v1.1.0) ships it.
-- Apply overlay milestone 2 (fades) is completed and merged to `main`.
-- Next up: ping-pong loader redesign (active), then overlay polish, then M7.1 TUI.
+- v1 CLI/core/helper milestones (M0-M6) completed and merged to `main`.
+- Apply overlay milestone 1 + milestone 2 (fades) completed and merged.
+- Overlay loader redesign completed (ASCII-sequence ping-pong + frame-stepped variant).
+- Self-update (`kapture upgrade`) merged; next tagged release (v1.1.0) ships it.
+- Apply controls merged (`--no-overlay`, `--skip <category>`).
+- Restart audit completed: only `wallpaper` and `panel-layout` require plasmashell restart; centralized restart kept.
+- No active roadmap tasks.
 
 ## Decisions (active)
 
@@ -18,18 +20,20 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later
 - At most 10 snapshots by default, set by `maxSnapshots` in `config.json`.
 - No automatic backup before apply, and no tests.
 - Keyboard shortcuts and Kvantum are out of scope.
-- Apply transition overlay is built in Rust (`smithay-client-toolkit` layer-shell + `tiny-skia` CPU render). No Plasma libraries. Use `wgpu` only if CPU fades stutter.
-- Screenshot-backed overlay is dropped for now (fractional-scaling/viewporter limitation); the default renderer is a solid dark background plus a bar/dot loader whose colours derive from the Alacritty palette when available, with a fixed-orange fallback.
+- Apply transition overlay is built in Rust (`smithay-client-toolkit` layer-shell + `tiny-skia` CPU render). No Plasma libraries.
+- Screenshot-backed overlay is dropped (fractional-scaling/viewporter limitation); default renderer is solid dark background plus bar/dot loader (Alacritty palette when available, fixed-orange fallback).
 
-## Current Roadmap
+## Completed
 
-- [x] **Apply overlay milestone 1:** solid-color layer-shell overlay on all monitors during `apply`/`reset`, shown before apply work and kept up across a single centralized plasmashell restart; hide on success/failure/timeout; if overlay cannot start, apply without it. Verified by the developer on KDE/Wayland.
-- [x] **Self-update (`kapture upgrade`):** check the latest GitHub release (`--check` report-only) or download, checksum-verify, and install both binaries plus refreshed bash/fish completions. Distinct from snapshot `update <name>`; refuses Cargo installs with guidance. Merged; ships in the next tagged release.
-- [x] **Apply overlay milestone 2:** FadeIn -> Hold (optional animation) -> FadeOut driven by frame callbacks/elapsed time; start apply after fade-in completes; tune timeout/feel. Merged (`ae1c2b8`); durations configurable via `fadeInMs`/`fadeOutMs`, `show-loader` flags override per run.
-- [ ] **Apply overlay polish:** evaluate `wgpu` only if CPU fades stutter; reduce remaining restarts by applying more categories live where safe.
-- [ ] **M7.1 — TUI:** ratatui/crossterm list+detail view with save/update/remove/apply and change preview.
+- [x] **M0-M6:** v1 CLI/core/helper foundation.
+- [x] **Apply overlay milestone 1:** solid layer-shell overlay during apply/reset, covers plasmashell restart.
+- [x] **Apply overlay milestone 2:** FadeIn -> Hold -> FadeOut; configurable `fadeInMs`/`fadeOutMs`.
+- [x] **Overlay loader redesign:** ping-pong conveyor loader matching developer sequence + frame-stepped variant.
+- [x] **Self-update (`kapture upgrade`):** check/download/verify/install release binaries and refresh completions.
+- [x] **Apply controls:** `--no-overlay` for apply/reset; `--skip <id,...>` for apply with skip-aware restart decision and summary reporting.
+- [x] **Restart audit:** only `wallpaper` and `panel-layout` need plasmashell restart (appletsrc/plasmashellrc runtime-owned); no safe full-layout live reload path.
 
 ## Notes
 
 - v1 command surface and architecture remain as implemented in `main` (see git history and `docs/testing-guide.md`).
-- `task/kapture-upgrade` and `task/overlay-fades` ran under the team workflow and merged to `main` (`70051af`, `ae1c2b8`). Next: ping-pong loader redesign.
+- `task/restart-audit` contains a doc-only audit commit (`03669ef`) if you want to merge it; this roadmap reflects the same outcome.
