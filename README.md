@@ -32,6 +32,7 @@ kapture unpin <name>
 kapture rename <old> <new>
 kapture copy <name> <new>
 kapture completions <bash|zsh|fish|...>
+kapture upgrade [--check]   # update kapture itself to the latest release
 ```
 
 Notes:

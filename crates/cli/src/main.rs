@@ -65,6 +65,12 @@ enum Command {
     Check { name: String },
     /// Reset to KDE defaults for all categories.
     Reset,
+    /// Update kapture itself to the latest release.
+    Upgrade {
+        /// Only check whether a newer version exists
+        #[arg(long)]
+        check: bool,
+    },
     /// Show the apply overlay for a duration (debug).
     ShowLoader {
         /// Duration in seconds (max 10)
@@ -120,6 +126,7 @@ fn main() -> ExitCode {
         Command::Diff { name, other } => run_diff(&name, other.as_deref()),
         Command::Check { name } => run_check(&name),
         Command::Reset => run_reset(),
+        Command::Upgrade { check } => run_upgrade(check),
         Command::ShowLoader { duration } => run_show_loader(duration),
         Command::Completions { shell } => {
             run_completions(shell);
@@ -163,6 +170,311 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
     drop(handle);
     println!("{} Overlay finished.", ui::green("✓"));
     Ok(())
+}
+
+fn run_upgrade(check_only: bool) -> Result<(), kapture_core::error::CoreError> {
+    use kapture_core::error::CoreError;
+
+    let repo = std::env::var("KAPTURE_GITHUB_REPO").unwrap_or_else(|_| "radvil/kapture".to_owned());
+    let latest_url = std::env::var("KAPTURE_LATEST_RELEASE_URL")
+        .unwrap_or_else(|_| format!("https://api.github.com/repos/{repo}/releases/latest"));
+    let current = env!("CARGO_PKG_VERSION");
+
+    println!(
+        "{} Checking for the latest kapture release...",
+        ui::info_prefix()
+    );
+    let latest = fetch_latest_version(&latest_url)?;
+    let install_dir = self_update_install_dir()?;
+
+    if version_cmp(&latest, current) != std::cmp::Ordering::Greater {
+        println!(
+            "{} kapture {current} is up to date (latest: {latest}).",
+            ui::green("✓")
+        );
+        return Ok(());
+    }
+    println!("New version available: {current} -> {latest}");
+    if check_only {
+        println!("Run 'kapture upgrade' to install it.");
+        return Ok(());
+    }
+
+    for tool in ["curl", "tar", "sha256sum"] {
+        if which(tool).is_none() {
+            return Err(CoreError::Message(format!(
+                "`{tool}` is required for upgrade but was not found in PATH"
+            )));
+        }
+    }
+
+    let asset = format!("kapture-{latest}-x86_64-unknown-linux-musl");
+    let base_url = std::env::var("KAPTURE_DOWNLOAD_BASE_URL")
+        .unwrap_or_else(|_| format!("https://github.com/{repo}/releases/download/v{latest}"));
+
+    let work = UpgradeTempDir::new()?;
+    println!("{} Downloading {asset}...", ui::info_prefix());
+    download(
+        &format!("{base_url}/{asset}.tar.gz"),
+        &work.path.join(format!("{asset}.tar.gz")),
+    )?;
+    download(
+        &format!("{base_url}/{asset}.tar.gz.sha256"),
+        &work.path.join(format!("{asset}.tar.gz.sha256")),
+    )?;
+
+    println!("{} Verifying checksum...", ui::info_prefix());
+    let check = std::process::Command::new("sha256sum")
+        .arg("-c")
+        .arg(format!("{asset}.tar.gz.sha256"))
+        .current_dir(&work.path)
+        .status()
+        .map_err(|e| CoreError::Message(format!("failed to run sha256sum: {e}")))?;
+    if !check.success() {
+        return Err(CoreError::Message(
+            "checksum verification failed; refusing to upgrade".to_owned(),
+        ));
+    }
+
+    let extract_dir = work.path.join("extract");
+    std::fs::create_dir_all(&extract_dir)
+        .map_err(|e| CoreError::Message(format!("failed to create extract dir: {e}")))?;
+    let tar_status = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(work.path.join(format!("{asset}.tar.gz")))
+        .arg("-C")
+        .arg(&extract_dir)
+        .status()
+        .map_err(|e| CoreError::Message(format!("failed to run tar: {e}")))?;
+    if !tar_status.success() {
+        return Err(CoreError::Message(
+            "failed to extract release tarball".to_owned(),
+        ));
+    }
+    let src_dir = extract_dir.join(&asset);
+
+    println!(
+        "{} Installing binaries to {}...",
+        ui::info_prefix(),
+        install_dir.display()
+    );
+    install_binary(&src_dir.join("kapture"), &install_dir.join("kapture"))?;
+    install_binary(
+        &src_dir.join("kapture-helper"),
+        &install_dir.join("kapture-helper"),
+    )?;
+
+    let completion_failures = refresh_completions(&install_dir.join("kapture"));
+    if completion_failures.is_empty() {
+        println!("{} Upgraded kapture to {latest}.", ui::green("✓"));
+        Ok(())
+    } else {
+        Err(CoreError::Message(format!(
+            "kapture {latest} was installed, but shell completions could not be refreshed for: {}",
+            completion_failures.join(", ")
+        )))
+    }
+}
+
+fn self_update_install_dir() -> Result<std::path::PathBuf, kapture_core::error::CoreError> {
+    use kapture_core::error::CoreError;
+    let exe = std::env::current_exe()
+        .map_err(|e| CoreError::Message(format!("cannot locate current executable: {e}")))?;
+    let Some(install_dir) = exe.parent().map(std::path::Path::to_path_buf) else {
+        return Err(CoreError::Message(
+            "cannot locate current executable directory".to_owned(),
+        ));
+    };
+    if install_dir.components().any(|c| c.as_os_str() == ".cargo") {
+        return Err(CoreError::Message(
+            "kapture was installed via Cargo; rebuild from source instead of self-updating"
+                .to_owned(),
+        ));
+    }
+    Ok(install_dir)
+}
+
+struct UpgradeTempDir {
+    path: std::path::PathBuf,
+}
+
+impl UpgradeTempDir {
+    fn new() -> Result<Self, kapture_core::error::CoreError> {
+        let path = std::env::temp_dir().join(format!("kapture-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).map_err(|e| {
+            kapture_core::error::CoreError::Message(format!("failed to create temp dir: {e}"))
+        })?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for UpgradeTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn which(tool: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(tool))
+        .find(|candidate| candidate.is_file())
+}
+
+fn fetch_latest_version(url: &str) -> Result<String, kapture_core::error::CoreError> {
+    use kapture_core::error::CoreError;
+    let output = std::process::Command::new("curl")
+        .args(["-fsSL", url])
+        .output()
+        .map_err(|e| CoreError::Message(format!("failed to run curl: {e}")))?;
+    if !output.status.success() {
+        return Err(CoreError::Message(format!(
+            "failed to look up the latest release from {url}"
+        )));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| CoreError::Message(format!("failed to parse release response: {e}")))?;
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| CoreError::Message("release response has no tag_name".to_owned()))?;
+    let version = tag.strip_prefix('v').unwrap_or(tag).trim().to_owned();
+    if version.is_empty()
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(CoreError::Message(format!("unexpected release tag: {tag}")));
+    }
+    Ok(version)
+}
+
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> Vec<u64> {
+        s.split('.')
+            .map(|part| part.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (mut va, mut vb) = (parse(a), parse(b));
+    let len = va.len().max(vb.len());
+    va.resize(len, 0);
+    vb.resize(len, 0);
+    va.cmp(&vb)
+}
+
+fn download(url: &str, dest: &std::path::Path) -> Result<(), kapture_core::error::CoreError> {
+    use kapture_core::error::CoreError;
+    let status = std::process::Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(dest)
+        .arg(url)
+        .status()
+        .map_err(|e| CoreError::Message(format!("failed to run curl: {e}")))?;
+    if !status.success() {
+        return Err(CoreError::Message(format!("failed to download {url}")));
+    }
+    Ok(())
+}
+
+fn install_binary(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<(), kapture_core::error::CoreError> {
+    use kapture_core::error::CoreError;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = dst.parent().unwrap_or(std::path::Path::new("."));
+        let test_file = parent.join(".kapture-write-test");
+        let writable = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&test_file)
+        {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&test_file);
+                true
+            }
+            Err(_) => false,
+        };
+        if writable {
+            let tmp_dst = dst.with_extension("new");
+            std::fs::copy(src, &tmp_dst).map_err(|e| {
+                CoreError::Message(format!("failed to install {}: {e}", dst.display()))
+            })?;
+            std::fs::set_permissions(&tmp_dst, std::fs::Permissions::from_mode(0o755)).map_err(
+                |e| CoreError::Message(format!("failed to install {}: {e}", dst.display())),
+            )?;
+            std::fs::rename(&tmp_dst, dst).map_err(|e| {
+                CoreError::Message(format!("failed to install {}: {e}", dst.display()))
+            })?;
+            return Ok(());
+        }
+    }
+    let status = std::process::Command::new("sudo")
+        .args(["install", "-o", "root", "-g", "root", "-m", "0755"])
+        .arg(src)
+        .arg(dst)
+        .status()
+        .map_err(|e| CoreError::Message(format!("failed to run sudo install: {e}")))?;
+    if !status.success() {
+        return Err(CoreError::Message(format!(
+            "failed to install {} (sudo refused or failed)",
+            dst.display()
+        )));
+    }
+    Ok(())
+}
+
+fn refresh_completions(installed_kapture: &std::path::Path) -> Vec<&'static str> {
+    let Some(home) = std::env::var_os("HOME") else {
+        eprintln!(
+            "{} Could not refresh completions: HOME is not set.",
+            ui::warn_prefix()
+        );
+        return vec!["bash", "fish"];
+    };
+    let home = std::path::PathBuf::from(home);
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map_or_else(|| home.join(".local/share"), std::path::PathBuf::from);
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+    let targets = [
+        (
+            "bash",
+            data_home.join("bash-completion/completions/kapture"),
+        ),
+        ("fish", config_home.join("fish/completions/kapture.fish")),
+    ];
+    let mut failures = Vec::new();
+    for (shell, dest) in targets {
+        let refreshed = (|| -> bool {
+            if let Some(parent) = dest.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    return false;
+                }
+            }
+            let Ok(output) = std::process::Command::new(installed_kapture)
+                .args(["completions", shell])
+                .output()
+            else {
+                return false;
+            };
+            output.status.success() && std::fs::write(&dest, output.stdout).is_ok()
+        })();
+        if !refreshed {
+            eprintln!(
+                "{} Could not refresh {} completion at {}",
+                ui::warn_prefix(),
+                shell,
+                dest.display()
+            );
+            failures.push(shell);
+        }
+    }
+    failures
 }
 
 fn run_completions(shell: Shell) {
