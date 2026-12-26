@@ -551,6 +551,15 @@ struct SurfaceState {
     configured: bool,
 }
 
+/// Fade-in and fade-out durations for the overlay engine phases.
+const FADE_IN: Duration = Duration::from_millis(250);
+const FADE_OUT: Duration = Duration::from_millis(250);
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 struct App {
     registry_state: RegistryState,
     output_state: OutputState,
@@ -561,6 +570,9 @@ struct App {
     exit: bool,
     visible: bool,
     start_time: Instant,
+    fading_out: bool,
+    fade_out_start: Instant,
+    pending_ack: Option<mpsc::Sender<Result<(), String>>>,
     renderer: Box<dyn OverlayRenderer>,
 }
 
@@ -583,6 +595,9 @@ impl App {
             exit: false,
             visible: false,
             start_time: Instant::now(),
+            fading_out: false,
+            fade_out_start: Instant::now(),
+            pending_ack: None,
             renderer,
         }
     }
@@ -621,8 +636,17 @@ impl App {
             .retain(|(o, _)| self.output_state.outputs().any(|out| &out == o));
     }
 
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
     fn draw(&mut self) {
         if !self.visible {
+            return;
+        }
+        let fade = self.fade_factor();
+        if fade <= 0.0 {
             return;
         }
         let elapsed = self.start_time.elapsed();
@@ -670,8 +694,20 @@ impl App {
             };
             self.renderer.draw(&mut frame);
             // tiny-skia/our renderer writes premultiplied RGBA; Argb8888 on little-endian is BGRA.
-            for px in frame.pixels.as_chunks_mut::<4>().0.iter_mut() {
-                px.swap(0, 2);
+            // The fade scale is folded into this existing swap pass (no extra
+            // full-frame pass); at factor 1.0 (Hold) this stays swap-only.
+            if fade >= 0.999 {
+                for px in frame.pixels.as_chunks_mut::<4>().0.iter_mut() {
+                    px.swap(0, 2);
+                }
+            } else {
+                let scale = (fade * 255.0).round() as u16;
+                for px in frame.pixels.as_chunks_mut::<4>().0.iter_mut() {
+                    px.swap(0, 2);
+                    for channel in px.iter_mut() {
+                        *channel = ((u16::from(*channel) * scale + 127) / 255) as u8;
+                    }
+                }
             }
 
             buffer.attach_to(surface.layer.wl_surface()).ok();
@@ -683,8 +719,43 @@ impl App {
         }
     }
 
+    fn fade_factor(&self) -> f32 {
+        if !self.visible {
+            return 0.0;
+        }
+        if self.fading_out {
+            let t = self.fade_out_start.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32();
+            1.0 - smoothstep(t)
+        } else {
+            smoothstep(self.start_time.elapsed().as_secs_f32() / FADE_IN.as_secs_f32())
+        }
+    }
+
+    fn begin_fade_out(&mut self) {
+        if !self.visible || self.fading_out {
+            return;
+        }
+        self.fading_out = true;
+        self.fade_out_start = Instant::now();
+        if let Some(ack) = self.pending_ack.take() {
+            let _ = ack.send(Err("overlay hidden before fade-in completed".to_owned()));
+        }
+    }
+
+    fn update_fades(&mut self) {
+        if self.fading_out && self.fade_out_start.elapsed() >= FADE_OUT {
+            self.hide_surfaces();
+        }
+        if self.pending_ack.is_some() && self.start_time.elapsed() >= FADE_IN {
+            if let Some(ack) = self.pending_ack.take() {
+                let _ = ack.send(Ok(()));
+            }
+        }
+    }
+
     fn hide_surfaces(&mut self) {
         self.visible = false;
+        self.fading_out = false;
         self.surfaces.clear();
     }
 }
@@ -855,6 +926,7 @@ fn run(
             match cmd {
                 Cmd::Show(ack) => {
                     app.visible = true;
+                    app.fading_out = false;
                     app.start_time = Instant::now();
                     app.ensure_surfaces(&qh);
                     let _ = event_queue.roundtrip(&mut app);
@@ -868,19 +940,22 @@ fn run(
                                 .to_owned(),
                         ));
                     } else {
-                        let _ = ack.send(Ok(()));
+                        // Ack only after fade-in completes (see update_fades),
+                        // so callers start their work once fully opaque.
+                        app.pending_ack = Some(ack);
                     }
                 }
                 Cmd::Hide => {
-                    app.hide_surfaces();
-                    let _ = event_queue.roundtrip(&mut app);
+                    app.begin_fade_out();
                 }
                 Cmd::Quit => {
                     app.exit = true;
+                    app.begin_fade_out();
                 }
             }
         }
-        if app.exit {
+        app.update_fades();
+        if app.exit && !app.visible {
             break;
         }
 
