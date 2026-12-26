@@ -421,13 +421,25 @@ impl OverlayHandle {
         Self::start_with_renderer(DefaultLoaderRenderer::default())
     }
 
+    pub fn start_with_fades(fade_in: Duration, fade_out: Duration) -> Result<Self, String> {
+        Self::start_with_renderer_and_fades(DefaultLoaderRenderer::default(), fade_in, fade_out)
+    }
+
     pub fn start_with_renderer<R: OverlayRenderer>(renderer: R) -> Result<Self, String> {
+        Self::start_with_renderer_and_fades(renderer, DEFAULT_FADE_IN, DEFAULT_FADE_OUT)
+    }
+
+    pub fn start_with_renderer_and_fades<R: OverlayRenderer>(
+        renderer: R,
+        fade_in: Duration,
+        fade_out: Duration,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let join = thread::Builder::new()
             .name("kapture-overlay".to_owned())
             .spawn(move || {
-                if let Err(e) = run(rx, ready_tx.clone(), Box::new(renderer)) {
+                if let Err(e) = run(rx, ready_tx.clone(), Box::new(renderer), fade_in, fade_out) {
                     let _ = ready_tx.send(Err(e));
                 }
             })
@@ -480,12 +492,20 @@ impl Drop for OverlayHandle {
 
 pub struct OverlayShellHook {
     handle: std::sync::Mutex<Option<OverlayHandle>>,
+    fade_in: Duration,
+    fade_out: Duration,
 }
 
 impl OverlayShellHook {
     pub fn new() -> Self {
+        Self::with_fades(DEFAULT_FADE_IN, DEFAULT_FADE_OUT)
+    }
+
+    pub fn with_fades(fade_in: Duration, fade_out: Duration) -> Self {
         Self {
             handle: std::sync::Mutex::new(None),
+            fade_in: clamp_fade(fade_in),
+            fade_out: clamp_fade(fade_out),
         }
     }
 }
@@ -498,7 +518,7 @@ impl Default for OverlayShellHook {
 
 impl ShellRestartHook for OverlayShellHook {
     fn begin(&self, progress: &dyn ProgressSink) -> bool {
-        match OverlayHandle::start() {
+        match OverlayHandle::start_with_fades(self.fade_in, self.fade_out) {
             Ok(handle) => match handle.show() {
                 Ok(()) => {
                     if let Ok(mut guard) = self.handle.lock() {
@@ -551,9 +571,15 @@ struct SurfaceState {
     configured: bool,
 }
 
-/// Fade-in and fade-out durations for the overlay engine phases.
-const FADE_IN: Duration = Duration::from_millis(250);
-const FADE_OUT: Duration = Duration::from_millis(250);
+/// Default fade-in and fade-out durations when none are configured.
+const DEFAULT_FADE_IN: Duration = Duration::from_millis(250);
+const DEFAULT_FADE_OUT: Duration = Duration::from_millis(250);
+/// Upper bound applied to configured fade durations.
+const MAX_FADE: Duration = Duration::from_millis(2000);
+
+fn clamp_fade(duration: Duration) -> Duration {
+    duration.min(MAX_FADE)
+}
 
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -572,11 +598,14 @@ struct App {
     start_time: Instant,
     fading_out: bool,
     fade_out_start: Instant,
+    fade_in: Duration,
+    fade_out: Duration,
     pending_ack: Option<mpsc::Sender<Result<(), String>>>,
     renderer: Box<dyn OverlayRenderer>,
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         registry_state: RegistryState,
         output_state: OutputState,
@@ -584,6 +613,8 @@ impl App {
         shm: Shm,
         layer_shell: LayerShell,
         renderer: Box<dyn OverlayRenderer>,
+        fade_in: Duration,
+        fade_out: Duration,
     ) -> Self {
         Self {
             registry_state,
@@ -597,6 +628,8 @@ impl App {
             start_time: Instant::now(),
             fading_out: false,
             fade_out_start: Instant::now(),
+            fade_in: clamp_fade(fade_in),
+            fade_out: clamp_fade(fade_out),
             pending_ack: None,
             renderer,
         }
@@ -724,10 +757,10 @@ impl App {
             return 0.0;
         }
         if self.fading_out {
-            let t = self.fade_out_start.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32();
+            let t = self.fade_out_start.elapsed().as_secs_f32() / self.fade_out.as_secs_f32();
             1.0 - smoothstep(t)
         } else {
-            smoothstep(self.start_time.elapsed().as_secs_f32() / FADE_IN.as_secs_f32())
+            smoothstep(self.start_time.elapsed().as_secs_f32() / self.fade_in.as_secs_f32())
         }
     }
 
@@ -743,10 +776,10 @@ impl App {
     }
 
     fn update_fades(&mut self) {
-        if self.fading_out && self.fade_out_start.elapsed() >= FADE_OUT {
+        if self.fading_out && self.fade_out_start.elapsed() >= self.fade_out {
             self.hide_surfaces();
         }
-        if self.pending_ack.is_some() && self.start_time.elapsed() >= FADE_IN {
+        if self.pending_ack.is_some() && self.start_time.elapsed() >= self.fade_in {
             if let Some(ack) = self.pending_ack.take() {
                 let _ = ack.send(Ok(()));
             }
@@ -892,6 +925,8 @@ fn run(
     rx: mpsc::Receiver<Cmd>,
     ready_tx: mpsc::Sender<Result<(), String>>,
     renderer: Box<dyn OverlayRenderer>,
+    fade_in: Duration,
+    fade_out: Duration,
 ) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect failed: {e}"))?;
     let (globals, mut event_queue) = registry_queue_init::<App>(&conn)
@@ -911,6 +946,8 @@ fn run(
         shm,
         layer_shell,
         renderer,
+        fade_in,
+        fade_out,
     );
 
     event_queue

@@ -148,6 +148,14 @@ fn run_doctor() {
     print_report(&report);
 }
 
+fn overlay_fades(store: &Store) -> (std::time::Duration, std::time::Duration) {
+    let cfg = store.load_config().unwrap_or_default();
+    (
+        std::time::Duration::from_millis(cfg.fade_in_ms),
+        std::time::Duration::from_millis(cfg.fade_out_ms),
+    )
+}
+
 fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> {
     if !duration.is_finite() || duration <= 0.0 {
         return Err(kapture_core::error::CoreError::Message(
@@ -156,9 +164,17 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
     }
     let duration = duration.min(10.0);
     println!("{} Starting overlay...", ui::info_prefix());
-    let handle = kapture_overlay::OverlayHandle::start().map_err(|e| {
-        kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
-    })?;
+    let (fade_in, fade_out) = match store() {
+        Ok(store) => overlay_fades(&store),
+        Err(_) => (
+            std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
+            std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
+        ),
+    };
+    let handle =
+        kapture_overlay::OverlayHandle::start_with_fades(fade_in, fade_out).map_err(|e| {
+            kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
+        })?;
     handle.show().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay show failed: {e}"))
     })?;
@@ -930,7 +946,8 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
         "Applying snapshot..."
     });
     let noop_hook = kapture_core::progress::NoopShellRestartHook;
-    let overlay_hook = kapture_overlay::OverlayShellHook::new();
+    let (fade_in, fade_out) = overlay_fades(&store);
+    let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
     let hook: &dyn kapture_core::progress::ShellRestartHook =
         if dry_run { &noop_hook } else { &overlay_hook };
     let report = ops::apply_snapshot(&store, name, dry_run, &progress, hook)?;
@@ -1223,7 +1240,8 @@ fn run_reset() -> Result<(), kapture_core::error::CoreError> {
     }
 
     let progress = ui::ApplyProgress::new("Resetting to KDE defaults...");
-    let overlay_hook = kapture_overlay::OverlayShellHook::new();
+    let (fade_in, fade_out) = overlay_fades(&store);
+    let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
     let report = ops::reset_to_defaults(&store, &progress, &overlay_hook)?;
     progress.finish_success("Reset finished");
     print_apply_report(&report);

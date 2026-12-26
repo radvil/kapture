@@ -38,6 +38,7 @@ kapture upgrade [--check]   # update kapture itself to the latest release
 Notes:
 - Snapshot names: lowercase letters, digits, `-`, `_`.
 - Default snapshot limit: 10 (`maxSnapshots` in config). When full, save/apply-save prompts to delete the oldest unpinned snapshot.
+- Overlay fade durations are configurable in config via `fadeInMs`/`fadeOutMs` (both default 400).
 - `apply --dry-run` prints planned changes only.
 - `apply` can optionally save the current setup first.
 
