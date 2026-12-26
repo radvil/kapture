@@ -33,6 +33,7 @@ kapture rename <old> <new>
 kapture copy <name> <new>
 kapture completions <bash|zsh|fish|...>
 kapture upgrade [--check]   # update kapture itself to the latest release
+kapture show-loader --duration <seconds> [--fade-in-ms <ms>] [--fade-out-ms <ms>]  # debug overlay preview
 ```
 
 Notes:

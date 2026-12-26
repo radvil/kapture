@@ -76,6 +76,12 @@ enum Command {
         /// Duration in seconds (max 10)
         #[arg(long)]
         duration: f64,
+        /// Fade-in duration in milliseconds (overrides config fadeInMs)
+        #[arg(long)]
+        fade_in_ms: Option<u64>,
+        /// Fade-out duration in milliseconds (overrides config fadeOutMs)
+        #[arg(long)]
+        fade_out_ms: Option<u64>,
     },
     /// Generate shell completion script.
     Completions {
@@ -127,7 +133,11 @@ fn main() -> ExitCode {
         Command::Check { name } => run_check(&name),
         Command::Reset => run_reset(),
         Command::Upgrade { check } => run_upgrade(check),
-        Command::ShowLoader { duration } => run_show_loader(duration),
+        Command::ShowLoader {
+            duration,
+            fade_in_ms,
+            fade_out_ms,
+        } => run_show_loader(duration, fade_in_ms, fade_out_ms),
         Command::Completions { shell } => {
             run_completions(shell);
             Ok(())
@@ -156,7 +166,11 @@ fn overlay_fades(store: &Store) -> (std::time::Duration, std::time::Duration) {
     )
 }
 
-fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> {
+fn run_show_loader(
+    duration: f64,
+    fade_in_ms: Option<u64>,
+    fade_out_ms: Option<u64>,
+) -> Result<(), kapture_core::error::CoreError> {
     if !duration.is_finite() || duration <= 0.0 {
         return Err(kapture_core::error::CoreError::Message(
             "Duration must be a positive number of seconds (example: --duration 5)".to_owned(),
@@ -164,13 +178,19 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
     }
     let duration = duration.min(10.0);
     println!("{} Starting overlay...", ui::info_prefix());
-    let (fade_in, fade_out) = match store() {
+    let (mut fade_in, mut fade_out) = match store() {
         Ok(store) => overlay_fades(&store),
         Err(_) => (
             std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
             std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
         ),
     };
+    if let Some(ms) = fade_in_ms {
+        fade_in = std::time::Duration::from_millis(ms);
+    }
+    if let Some(ms) = fade_out_ms {
+        fade_out = std::time::Duration::from_millis(ms);
+    }
     let handle =
         kapture_overlay::OverlayHandle::start_with_fades(fade_in, fade_out).map_err(|e| {
             kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
