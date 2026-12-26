@@ -14,7 +14,6 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
-use std::f32::consts::TAU;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -62,21 +61,162 @@ pub trait OverlayRenderer: Send + 'static {
     fn draw(&mut self, frame: &mut RenderFrame<'_>);
 }
 
-/// Default renderer: darkened solid background + glowing loader animation.
+/// Default renderer: solid background + bar/dot loader animation.
+///
+/// Colours are derived from the current terminal palette when available
+/// (Alacritty `~/.config/alacritty/alacritty.toml`: primary background +
+/// indexed/bright accents, decayed toward the background). Falls back to
+/// the fixed orange palette when no terminal config is found.
 #[derive(Debug, Clone)]
 pub struct DefaultLoaderRenderer {
     pub background: (u8, u8, u8, u8),
-    pub accent: (u8, u8, u8),
+    pub bar_stops: Vec<(u8, u8, u8)>,
+    pub dot_stops: Vec<(u8, u8, u8)>,
 }
 
 impl Default for DefaultLoaderRenderer {
     fn default() -> Self {
+        Self::from_terminal()
+    }
+}
+
+impl DefaultLoaderRenderer {
+    /// Build from the terminal palette if detectable, else fixed orange.
+    pub fn from_terminal() -> Self {
+        if let Some(palette) = load_terminal_palette() {
+            if std::env::var_os("KAPTURE_OVERLAY_DEBUG").is_some() {
+                eprintln!(
+                    "[kapture-overlay] terminal palette: bg={:?} head={:?} dot_head={:?}",
+                    palette.background, palette.head, palette.dot_head
+                );
+            }
+            let bg = palette.background;
+            return Self {
+                background: (bg.0, bg.1, bg.2, 255),
+                bar_stops: gradient(palette.head, bg, &[0.0, 0.16, 0.34, 0.52, 0.70, 0.86, 1.0]),
+                dot_stops: gradient(palette.dot_head, bg, &[0.0, 0.3, 0.55, 0.8]),
+            };
+        }
         Self {
-            // Darker than before, but not pure black.
-            background: (18, 18, 20, 255),
-            accent: (120, 190, 255),
+            // Fallback when not on Alacritty / config missing or partial.
+            background: FALLBACK_BACKGROUND,
+            bar_stops: FALLBACK_BAR_STOPS.to_vec(),
+            dot_stops: FALLBACK_DOT_STOPS.to_vec(),
         }
     }
+}
+
+/// Fallback palette used whenever the terminal palette cannot be loaded
+/// (not on Alacritty, config missing/unreadable/partial, triggered from a
+/// context without `HOME`/`XDG_CONFIG_HOME`, …).
+const FALLBACK_BACKGROUND: (u8, u8, u8, u8) = (18, 18, 20, 255);
+const FALLBACK_BAR_STOPS: [(u8, u8, u8); 7] = [
+    (255, 140, 90),
+    (225, 110, 65),
+    (185, 80, 48),
+    (140, 55, 35),
+    (100, 42, 30),
+    (70, 34, 27),
+    (52, 28, 24),
+];
+const FALLBACK_DOT_STOPS: [(u8, u8, u8); 4] =
+    [(225, 115, 72), (165, 80, 50), (115, 58, 40), (85, 45, 34)];
+
+struct TerminalPalette {
+    background: (u8, u8, u8),
+    head: (u8, u8, u8),
+    dot_head: (u8, u8, u8),
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn gradient(from: (u8, u8, u8), to: (u8, u8, u8), ts: &[f32]) -> Vec<(u8, u8, u8)> {
+    ts.iter()
+        .map(|&t| {
+            let mix =
+                |a: u8, b: u8| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8 };
+            (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+        })
+        .collect()
+}
+
+fn parse_hex_color(value: &str) -> Option<(u8, u8, u8)> {
+    let hex = value.trim().trim_matches('"').trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// Best-effort read of the Alacritty palette (the terminal in use here).
+/// Returns `None` when no usable config is found, so callers fall back.
+fn load_terminal_palette() -> Option<TerminalPalette> {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    let path = config_home.join("alacritty").join("alacritty.toml");
+    let text = std::fs::read_to_string(path).ok()?;
+
+    let mut section = String::new();
+    let mut background: Option<(u8, u8, u8)> = None;
+    let mut normal_red: Option<(u8, u8, u8)> = None;
+    let mut bright_red: Option<(u8, u8, u8)> = None;
+    let mut indexed: Vec<(u32, (u8, u8, u8))> = Vec::new();
+    let mut pending_indexed_color: Option<(u8, u8, u8)> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            line.trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .clone_into(&mut section);
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match (section.as_str(), key) {
+            ("colors.primary", "background") => background = parse_hex_color(value),
+            ("colors.normal", "red") => normal_red = parse_hex_color(value),
+            ("colors.bright", "red") => bright_red = parse_hex_color(value),
+            ("colors.indexed_colors", "color") => pending_indexed_color = parse_hex_color(value),
+            ("colors.indexed_colors", "index") => {
+                if let (Some(color), Ok(index)) = (
+                    pending_indexed_color,
+                    value.trim_matches('"').parse::<u32>(),
+                ) {
+                    indexed.push((index, color));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let background = background?;
+    let indexed16 = indexed
+        .iter()
+        .find(|(index, _)| *index == 16)
+        .map(|(_, c)| *c);
+    let head = indexed16.or(bright_red).or(normal_red)?;
+    // Degenerate config (invisible loader): fall back instead.
+    if head == background {
+        return None;
+    }
+    let dot_head = bright_red.or(normal_red).unwrap_or(head);
+    Some(TerminalPalette {
+        background,
+        head,
+        dot_head,
+    })
 }
 
 impl OverlayRenderer for DefaultLoaderRenderer {
@@ -87,141 +227,182 @@ impl OverlayRenderer for DefaultLoaderRenderer {
             self.background.2,
             self.background.3,
         );
-        draw_glowing_loader(frame, self.accent);
+        draw_bar_loader(frame, &self.bar_stops, &self.dot_stops);
     }
 }
 
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines
 )]
-fn draw_glowing_loader(frame: &mut RenderFrame<'_>, accent: (u8, u8, u8)) {
+fn draw_bar_loader(
+    frame: &mut RenderFrame<'_>,
+    bar_stops: &[(u8, u8, u8)],
+    dot_stops: &[(u8, u8, u8)],
+) {
+    const BAR_CELLS: usize = 10;
+    const DOTS: usize = 5;
+    const TOTAL: usize = BAR_CELLS + DOTS;
+
+    // Never trust caller-supplied stops: empty means use the fallback palette.
+    let bar_stops: &[(u8, u8, u8)] = if bar_stops.is_empty() {
+        &FALLBACK_BAR_STOPS
+    } else {
+        bar_stops
+    };
+    let dot_stops: &[(u8, u8, u8)] = if dot_stops.is_empty() {
+        &FALLBACK_DOT_STOPS
+    } else {
+        dot_stops
+    };
+
     let Some(mut pixmap) =
         tiny_skia::PixmapMut::from_bytes(frame.pixels, frame.width, frame.height)
     else {
         return;
     };
-    let cx = frame.width as f32 / 2.0;
+
+    let min_dim = frame.width.min(frame.height) as f32;
+    // Half height (was 0.055 clamped to 64px) for a subtler indicator.
+    let block_h = (min_dim * 0.0275).clamp(12.0, 32.0);
+    let block_w = block_h * 0.72;
+    let dot = block_h * 0.34;
+    let gap_after_bar = block_h * 0.4;
+    let dot_gap = block_h * 0.5;
+
+    let total_w = BAR_CELLS as f32 * block_w
+        + gap_after_bar
+        + DOTS as f32 * dot
+        + (DOTS - 1) as f32 * dot_gap;
+    let start_x = ((frame.width as f32 - total_w) / 2.0).max(0.0);
     let cy = frame.height as f32 / 2.0;
-    let radius = (frame.width.min(frame.height) as f32 * 0.045).clamp(28.0, 56.0);
-    let stroke_w = (radius * 0.18).clamp(4.0, 8.0);
-    let t = frame.elapsed.as_secs_f32();
-    let phase = t * 1.8 * std::f32::consts::PI;
-    let pulse = (t * 2.4).sin() * 0.5 + 0.5;
+    let bar_y = cy - block_h / 2.0;
+    let dot_y = cy - dot / 2.0;
+
+    // Left edge + width of every position (bar cells, then dots).
+    let mut xs = [0.0_f32; TOTAL];
+    let mut ws = [0.0_f32; TOTAL];
+    for (i, (x, w)) in xs.iter_mut().zip(ws.iter_mut()).enumerate() {
+        if i < BAR_CELLS {
+            *x = start_x + i as f32 * block_w;
+            *w = block_w;
+        } else {
+            let d = i - BAR_CELLS;
+            *x = start_x + BAR_CELLS as f32 * block_w + gap_after_bar + d as f32 * (dot + dot_gap);
+            *w = dot;
+        }
+    }
+
+    // Continuous sweep: ~70ms per position, colours cross-fade so the
+    // 60fps redraws move the head smoothly instead of stepping.
+    let step_ms = 70.0_f32;
+    let cycle_ms = step_ms * TOTAL as f32;
+    let head = (frame.elapsed.as_millis() as f32 % cycle_ms) / step_ms; // in [0, TOTAL)
 
     let mut paint = tiny_skia::Paint {
+        anti_alias: false,
+        ..tiny_skia::Paint::default()
+    };
+    let mut glow_paint = tiny_skia::Paint {
         anti_alias: true,
         ..tiny_skia::Paint::default()
     };
 
-    // Soft glow backdrop
-    let mut stroke = tiny_skia::Stroke {
-        width: stroke_w * 3.2,
-        ..tiny_skia::Stroke::default()
-    };
-    let glow_alpha = (0.10 + pulse * 0.08).clamp(0.0, 1.0);
-    if let Some(color) = tiny_skia::Color::from_rgba(
-        f32::from(accent.0) / 255.0,
-        f32::from(accent.1) / 255.0,
-        f32::from(accent.2) / 255.0,
-        glow_alpha,
+    // Soft glow following the (interpolated) head position.
+    let head_i = (head.floor() as usize) % TOTAL;
+    let head_next = (head_i + 1) % TOTAL;
+    let frac = head.fract();
+    let glow_x = xs[head_i] + (xs[head_next] - xs[head_i]) * frac;
+    let glow_w = ws[head_i] + (ws[head_next] - ws[head_i]) * frac;
+    let glow_pad = block_h * 0.35;
+    if let Some(rect) = tiny_skia::Rect::from_xywh(
+        glow_x - glow_pad,
+        bar_y - glow_pad,
+        glow_w + glow_pad * 2.0,
+        block_h + glow_pad * 2.0,
     ) {
-        paint.set_color(color);
-        if let Some(path) = arc_path(cx, cy, radius, phase, phase + TAU * 0.72) {
-            pixmap.stroke_path(
-                &path,
-                &paint,
-                &stroke,
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-    }
-
-    // Main arc
-    stroke.width = stroke_w;
-    if let Some(color) = tiny_skia::Color::from_rgba(
-        f32::from(accent.0) / 255.0,
-        f32::from(accent.1) / 255.0,
-        f32::from(accent.2) / 255.0,
-        0.92,
-    ) {
-        paint.set_color(color);
-        if let Some(path) = arc_path(cx, cy, radius, phase, phase + TAU * 0.72) {
-            pixmap.stroke_path(
-                &path,
-                &paint,
-                &stroke,
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-    }
-
-    // Trailing dots
-    for i in 0..3 {
-        let a = phase - (i as f32 + 1.0) * 0.35;
-        let x = cx + radius * a.cos();
-        let y = cy + radius * a.sin();
-        let alpha = (0.55 - i as f32 * 0.15).max(0.15);
+        let glow_color = bar_stops.first().copied().unwrap_or((255, 140, 90));
         if let Some(color) = tiny_skia::Color::from_rgba(
-            f32::from(accent.0) / 255.0,
-            f32::from(accent.1) / 255.0,
-            f32::from(accent.2) / 255.0,
-            alpha,
+            f32::from(glow_color.0) / 255.0,
+            f32::from(glow_color.1) / 255.0,
+            f32::from(glow_color.2) / 255.0,
+            0.14,
+        ) {
+            glow_paint.set_color(color);
+            pixmap.fill_rect(rect, &glow_paint, tiny_skia::Transform::identity(), None);
+        }
+    }
+
+    // Bar cells: snapped integer edges so neighbours meet crisply.
+    for i in 0..BAR_CELLS {
+        let dist = (head - i as f32).rem_euclid(TOTAL as f32);
+        let (r, g, b) = lerp_color(bar_stops, dist);
+        if let Some(color) = tiny_skia::Color::from_rgba(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            1.0,
         ) {
             paint.set_color(color);
-            let dot_r = stroke_w * (0.45 - i as f32 * 0.06).max(0.12);
-            if let Some(circle) = tiny_skia::PathBuilder::from_circle(x, y, dot_r) {
-                pixmap.fill_path(
-                    &circle,
-                    &paint,
-                    tiny_skia::FillRule::Winding,
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
+            let x0 = xs[i].round();
+            let x1 = (xs[i] + ws[i]).round();
+            if let Some(rect) =
+                tiny_skia::Rect::from_xywh(x0, bar_y.round(), (x1 - x0).max(1.0), block_h.round())
+            {
+                pixmap.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
             }
         }
     }
 
-    // Center pulse glow
-    let center_alpha = (0.07 + pulse * 0.07).clamp(0.0, 1.0);
-    if let Some(color) = tiny_skia::Color::from_rgba(
-        f32::from(accent.0) / 255.0,
-        f32::from(accent.1) / 255.0,
-        f32::from(accent.2) / 255.0,
-        center_alpha,
-    ) {
-        paint.set_color(color);
-        if let Some(circle) = tiny_skia::PathBuilder::from_circle(cx, cy, radius * 0.35) {
-            pixmap.fill_path(
-                &circle,
-                &paint,
-                tiny_skia::FillRule::Winding,
-                tiny_skia::Transform::identity(),
-                None,
-            );
+    // Dots: small snapped squares, vertically centred.
+    for i in 0..DOTS {
+        let pos = BAR_CELLS + i;
+        let dist = (head - pos as f32).rem_euclid(TOTAL as f32);
+        let (r, g, b) = lerp_color(dot_stops, dist);
+        if let Some(color) = tiny_skia::Color::from_rgba(
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            1.0,
+        ) {
+            paint.set_color(color);
+            if let Some(rect) = tiny_skia::Rect::from_xywh(
+                xs[pos].round(),
+                dot_y.round(),
+                dot.round().max(1.0),
+                dot.round().max(1.0),
+            ) {
+                pixmap.fill_rect(rect, &paint, tiny_skia::Transform::identity(), None);
+            }
         }
     }
 }
 
-#[allow(clippy::many_single_char_names, clippy::cast_precision_loss)]
-fn arc_path(cx: f32, cy: f32, r: f32, start: f32, end: f32) -> Option<tiny_skia::Path> {
-    let steps = 64_u16;
-    let mut pb = tiny_skia::PathBuilder::new();
-    for i in 0..=steps {
-        let t = f32::from(i) / f32::from(steps);
-        let a = start + (end - start) * t;
-        let x = cx + r * a.cos();
-        let y = cy + r * a.sin();
-        if i == 0 {
-            pb.move_to(x, y);
-        } else {
-            pb.line_to(x, y);
-        }
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+fn lerp_color(stops: &[(u8, u8, u8)], dist: f32) -> (u8, u8, u8) {
+    let Some(&rest) = stops.last() else {
+        return (0, 0, 0);
+    };
+    if dist >= (stops.len() - 1) as f32 {
+        return rest;
     }
-    pb.finish()
+    let lo = dist.floor() as usize;
+    let hi = (lo + 1).min(stops.len() - 1);
+    let t = dist.fract();
+    let mix = |a: u8, b: u8| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8 };
+    (
+        mix(stops[lo].0, stops[hi].0),
+        mix(stops[lo].1, stops[hi].1),
+        mix(stops[lo].2, stops[hi].2),
+    )
 }
 
 enum Cmd {

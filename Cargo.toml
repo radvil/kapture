@@ -31,3 +31,11 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+
+# The overlay redraws full-screen frames (~60fps); keep its per-pixel loops
+# fast in `cargo run` (dev) builds so the animation does not lag.
+[profile.dev.package.kapture-overlay]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3

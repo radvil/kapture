@@ -1,3 +1,4 @@
+mod loader;
 mod ui;
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -151,14 +152,12 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
     let handle = kapture_overlay::OverlayHandle::start().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
     })?;
-    println!(
-        "{} Showing overlay for {duration:.2}s (max 10s)...",
-        ui::info_prefix()
-    );
     handle.show().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay show failed: {e}"))
     })?;
+    let mut loader = crate::loader::TtyLoader::start();
     std::thread::sleep(std::time::Duration::from_secs_f64(duration));
+    loader.stop();
     println!("{} Hiding overlay...", ui::info_prefix());
     handle.hide();
     drop(handle);
