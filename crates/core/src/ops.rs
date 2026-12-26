@@ -1,13 +1,15 @@
 use crate::adapter::{Issue, Outcome, OutcomeStatus};
 use crate::adapters::all_adapters;
 use crate::error::{CoreError, Result};
-use crate::progress::{ProgressEvent, ProgressSink};
+use crate::progress::{ProgressEvent, ProgressSink, ShellRestartHook};
+use crate::shell;
 use crate::snapshot::{is_valid_name, Snapshot, SNAPSHOT_SCHEMA_VERSION};
 use crate::state::{AppState, LastApplied};
 use crate::storage::Store;
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct SaveOutcome {
@@ -270,158 +272,258 @@ pub fn copy_snapshot(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "combined M2.2+M3.1 apply flow; split in follow-up refactor"
-)]
-pub fn apply_snapshot(
-    store: &Store,
-    name: &str,
+type PlannedAdapter<'a> = (
+    String,
+    Option<Value>,
+    Vec<Issue>,
+    &'a dyn crate::adapter::Adapter,
+);
+
+fn finish_plasmashell_restart(progress: &dyn ProgressSink) -> Option<String> {
+    let started = shell::start_plasmashell();
+    if started {
+        let ready =
+            shell::wait_for_plasmashell(Duration::from_secs(15), Duration::from_millis(700));
+        if ready {
+            return None;
+        }
+        let note =
+            "plasmashell started but D-Bus readiness was not confirmed before timeout".to_owned();
+        progress.on_progress(ProgressEvent::Warning(note.clone()));
+        return Some(note);
+    }
+    let note = "failed to start plasma-plasmashell.service; run `systemctl --user start plasma-plasmashell.service`"
+        .to_owned();
+    progress.on_progress(ProgressEvent::Warning(note.clone()));
+    Some(note)
+}
+
+fn apply_fallback(
+    adapter: &dyn crate::adapter::Adapter,
+    prefix: &str,
+    step_message: &str,
+    progress: Option<(&dyn ProgressSink, &str)>,
+) -> Outcome {
+    let fallback = adapter.fallback();
+    if let Some((sink, category)) = progress {
+        sink.on_progress(ProgressEvent::Step {
+            category: category.to_owned(),
+            message: step_message.to_owned(),
+        });
+    }
+    match adapter.apply(&fallback) {
+        Ok(outcome) => Outcome::fallback(format!("{prefix}; {}", outcome.message)),
+        Err(err) => Outcome::failed(format!("{prefix}; fallback failed: {err}")),
+    }
+}
+
+fn verify_or_fallback(
+    category: &str,
+    saved_value: &Value,
+    adapter: &dyn crate::adapter::Adapter,
+    outcome: Outcome,
+    progress: &dyn ProgressSink,
+) -> Outcome {
+    let outcome = match adapter.capture() {
+        Ok(current) if current == *saved_value => outcome,
+        Ok(_) => Outcome::failed(format!(
+            "{}; read-back mismatch (expected saved value)",
+            outcome.message
+        )),
+        Err(err) => Outcome::failed(format!("{}; read-back failed: {err}", outcome.message)),
+    };
+    if outcome.status != OutcomeStatus::Failed {
+        return outcome;
+    }
+    progress.on_progress(ProgressEvent::Warning(format!(
+        "{category}: apply failed, using fallback"
+    )));
+    let fallback = adapter.fallback();
+    match adapter.apply(&fallback) {
+        Ok(fb) => Outcome::fallback(format!("{}; fallback: {}", outcome.message, fb.message)),
+        Err(err) => Outcome::failed(format!("{}; fallback failed: {err}", outcome.message)),
+    }
+}
+
+fn apply_one(
+    category: String,
+    saved: Option<Value>,
+    issues: Vec<Issue>,
+    adapter: &dyn crate::adapter::Adapter,
     dry_run: bool,
     progress: &dyn ProgressSink,
-) -> Result<ApplyReport> {
-    validate_name(name)?;
-    let lock = store.acquire_lock()?;
-    let snapshot = store.load_snapshot(name)?;
+) -> ApplyItem {
+    let Some(saved_value) = saved else {
+        let fallback = adapter.fallback();
+        if dry_run {
+            return ApplyItem {
+                category,
+                status: OutcomeStatus::Fallback,
+                message: format!(
+                    "missing category; would apply fallback/default: {}",
+                    summarize_json(&fallback)
+                ),
+                issues: Vec::new(),
+            };
+        }
+        let outcome = apply_fallback(
+            adapter,
+            "missing category",
+            "missing; applying fallback",
+            Some((progress, &category)),
+        );
+        return ApplyItem {
+            category,
+            status: outcome.status,
+            message: outcome.message,
+            issues: Vec::new(),
+        };
+    };
 
-    let adapters = all_adapters();
-    let mut items = Vec::new();
+    if !issues.is_empty() {
+        let fallback = adapter.fallback();
+        if dry_run {
+            return ApplyItem {
+                category,
+                status: OutcomeStatus::Fallback,
+                message: format!(
+                    "invalid saved value; would apply fallback/default: {}",
+                    summarize_json(&fallback)
+                ),
+                issues,
+            };
+        }
+        let outcome = apply_fallback(
+            adapter,
+            "invalid saved value",
+            "invalid; applying fallback",
+            Some((progress, &category)),
+        );
+        return ApplyItem {
+            category,
+            status: outcome.status,
+            message: outcome.message,
+            issues,
+        };
+    }
 
-    // Validate whole snapshot before changing anything.
+    if dry_run {
+        return ApplyItem {
+            category,
+            status: OutcomeStatus::Applied,
+            message: format!("would apply: {}", summarize_json(&saved_value)),
+            issues,
+        };
+    }
+
+    progress.on_progress(ProgressEvent::Step {
+        category: category.clone(),
+        message: "applying".to_owned(),
+    });
+    let outcome = match adapter.apply(&saved_value) {
+        Ok(outcome) => outcome,
+        Err(err) => Outcome::failed(format!("apply error: {err}")),
+    };
+    let final_outcome = verify_or_fallback(&category, &saved_value, adapter, outcome, progress);
+    ApplyItem {
+        category,
+        status: final_outcome.status,
+        message: final_outcome.message,
+        issues,
+    }
+}
+
+fn planned_adapters<'a>(
+    adapters: &'a [Box<dyn crate::adapter::Adapter>],
+    snapshot: &Snapshot,
+) -> Vec<PlannedAdapter<'a>> {
     let mut planned = Vec::new();
-    for adapter in &adapters {
+    for adapter in adapters {
         let category = adapter.id().to_owned();
         let saved = snapshot.categories.get(adapter.id()).cloned();
         let issues = saved
             .as_ref()
             .map(|v| adapter.validate(v))
             .unwrap_or_default();
-        planned.push((category, saved, issues, adapter));
+        planned.push((category, saved, issues, adapter.as_ref()));
     }
+    planned
+}
 
-    for (category, saved, issues, adapter) in planned {
-        let Some(saved_value) = saved else {
-            let fallback = adapter.fallback();
-            if dry_run {
-                items.push(ApplyItem {
-                    category,
-                    status: OutcomeStatus::Fallback,
-                    message: format!(
-                        "missing category; would apply fallback/default: {}",
-                        summarize_json(&fallback)
-                    ),
-                    issues: Vec::new(),
-                });
-                continue;
-            }
-            progress.on_progress(ProgressEvent::Step {
-                category: category.clone(),
-                message: "missing; applying fallback".to_owned(),
-            });
-            let outcome = match adapter.apply(&fallback) {
-                Ok(outcome) => Outcome::fallback(format!("missing category; {}", outcome.message)),
-                Err(err) => Outcome::failed(format!("missing category; fallback failed: {err}")),
-            };
-            items.push(ApplyItem {
-                category,
-                status: outcome.status,
-                message: outcome.message,
-                issues: Vec::new(),
-            });
-            continue;
-        };
-
-        if !issues.is_empty() {
-            let fallback = adapter.fallback();
-            if dry_run {
-                items.push(ApplyItem {
-                    category,
-                    status: OutcomeStatus::Fallback,
-                    message: format!(
-                        "invalid saved value; would apply fallback/default: {}",
-                        summarize_json(&fallback)
-                    ),
-                    issues,
-                });
-                continue;
-            }
-            progress.on_progress(ProgressEvent::Step {
-                category: category.clone(),
-                message: "invalid; applying fallback".to_owned(),
-            });
-            let outcome = match adapter.apply(&fallback) {
-                Ok(outcome) => {
-                    Outcome::fallback(format!("invalid saved value; {}", outcome.message))
-                }
-                Err(err) => Outcome::failed(format!("invalid saved value; fallback failed: {err}")),
-            };
-            items.push(ApplyItem {
-                category,
-                status: outcome.status,
-                message: outcome.message,
-                issues,
-            });
+fn apply_selected(
+    planned: &[PlannedAdapter<'_>],
+    items: &mut [Option<ApplyItem>],
+    restart_required: bool,
+    dry_run: bool,
+    progress: &dyn ProgressSink,
+) {
+    for (idx, (category, saved, issues, adapter)) in planned.iter().enumerate() {
+        if adapter.requires_plasmashell_restart() != restart_required {
             continue;
         }
+        items[idx] = Some(apply_one(
+            category.clone(),
+            saved.clone(),
+            issues.clone(),
+            *adapter,
+            dry_run,
+            progress,
+        ));
+    }
+}
 
-        if dry_run {
-            items.push(ApplyItem {
-                category,
-                status: OutcomeStatus::Applied,
-                message: format!("would apply: {}", summarize_json(&saved_value)),
-                issues,
-            });
-            continue;
+pub fn apply_snapshot(
+    store: &Store,
+    name: &str,
+    dry_run: bool,
+    progress: &dyn ProgressSink,
+    shell_hook: &dyn ShellRestartHook,
+) -> Result<ApplyReport> {
+    validate_name(name)?;
+    let lock = store.acquire_lock()?;
+    let snapshot = store.load_snapshot(name)?;
+    let adapters = all_adapters();
+    let planned = planned_adapters(&adapters, &snapshot);
+    let needs_restart_window = !dry_run
+        && planned
+            .iter()
+            .any(|(_, _, _, a)| a.requires_plasmashell_restart());
+    let mut items: Vec<Option<ApplyItem>> = vec![None; planned.len()];
+
+    // Start overlay before applying so the restart window is covered (milestone 1: solid hold).
+    let hook_active = needs_restart_window && shell_hook.begin(progress);
+
+    // Apply live (non-restart) categories first.
+    apply_selected(&planned, &mut items, false, dry_run, progress);
+
+    if needs_restart_window {
+        progress.on_progress(ProgressEvent::Info(
+            "restarting plasmashell for layout/wallpaper changes".to_owned(),
+        ));
+        if !shell::stop_plasmashell() {
+            progress.on_progress(ProgressEvent::Warning(
+                "could not stop plasmashell via systemctl --user; continuing with apply".to_owned(),
+            ));
         }
-
-        progress.on_progress(ProgressEvent::Step {
-            category: category.clone(),
-            message: "applying".to_owned(),
-        });
-
-        let outcome = match adapter.apply(&saved_value) {
-            Ok(outcome) => outcome,
-            Err(err) => Outcome::failed(format!("apply error: {err}")),
-        };
-
-        // Read-back: mismatch is treated as failure -> fallback/default.
-        let outcome = match adapter.capture() {
-            Ok(current) => {
-                if current == saved_value {
-                    outcome
-                } else {
-                    Outcome::failed(format!(
-                        "{}; read-back mismatch (expected saved value)",
-                        outcome.message
-                    ))
+        apply_selected(&planned, &mut items, true, dry_run, progress);
+        if let Some(note) = finish_plasmashell_restart(progress) {
+            for item in items.iter_mut().flatten() {
+                if planned
+                    .iter()
+                    .any(|(c, _, _, a)| c == &item.category && a.requires_plasmashell_restart())
+                {
+                    item.message = format!("{}; {note}", item.message);
                 }
             }
-            Err(err) => Outcome::failed(format!("{}; read-back failed: {err}", outcome.message)),
-        };
-
-        let final_outcome = if outcome.status == OutcomeStatus::Failed {
-            progress.on_progress(ProgressEvent::Warning(format!(
-                "{category}: apply failed, using fallback"
-            )));
-            let fallback = adapter.fallback();
-            match adapter.apply(&fallback) {
-                Ok(fb) => {
-                    Outcome::fallback(format!("{}; fallback: {}", outcome.message, fb.message))
-                }
-                Err(err) => Outcome::failed(format!("{}; fallback failed: {err}", outcome.message)),
-            }
-        } else {
-            outcome
-        };
-
-        items.push(ApplyItem {
-            category,
-            status: final_outcome.status,
-            message: final_outcome.message,
-            issues,
-        });
+        }
+        if hook_active {
+            shell_hook.end(progress);
+        }
+    } else {
+        apply_selected(&planned, &mut items, true, dry_run, progress);
     }
 
+    let items: Vec<ApplyItem> = items.into_iter().flatten().collect();
     if !dry_run {
         let has_failure = items
             .iter()
@@ -597,11 +699,26 @@ pub fn check_snapshot(store: &Store, name: &str) -> Result<Vec<ApplyItem>> {
     Ok(items)
 }
 
-pub fn reset_to_defaults(store: &Store, progress: &dyn ProgressSink) -> Result<ApplyReport> {
+pub fn reset_to_defaults(
+    store: &Store,
+    progress: &dyn ProgressSink,
+    shell_hook: &dyn ShellRestartHook,
+) -> Result<ApplyReport> {
     let lock = store.acquire_lock()?;
     let adapters = crate::adapters::all_adapters();
-    let mut items = Vec::new();
-    for adapter in adapters {
+    let mut items: Vec<Option<ApplyItem>> = vec![None; adapters.len()];
+    let needs_restart_window = adapters.iter().any(|a| a.requires_plasmashell_restart());
+
+    let hook_active = if needs_restart_window {
+        shell_hook.begin(progress)
+    } else {
+        false
+    };
+
+    for (idx, adapter) in adapters.iter().enumerate() {
+        if adapter.requires_plasmashell_restart() {
+            continue;
+        }
         let category = adapter.id().to_owned();
         progress.on_progress(ProgressEvent::Step {
             category: category.clone(),
@@ -612,13 +729,64 @@ pub fn reset_to_defaults(store: &Store, progress: &dyn ProgressSink) -> Result<A
             Ok(outcome) => outcome,
             Err(err) => Outcome::failed(format!("reset error: {err}")),
         };
-        items.push(ApplyItem {
+        items[idx] = Some(ApplyItem {
             category,
             status: outcome.status,
             message: outcome.message,
             issues: Vec::new(),
         });
     }
+
+    if needs_restart_window {
+        progress.on_progress(ProgressEvent::Info(
+            "restarting plasmashell for layout/wallpaper changes".to_owned(),
+        ));
+        let stopped = shell::stop_plasmashell();
+        if !stopped {
+            progress.on_progress(ProgressEvent::Warning(
+                "could not stop plasmashell via systemctl --user; continuing with apply".to_owned(),
+            ));
+        }
+
+        for (idx, adapter) in adapters.iter().enumerate() {
+            if !adapter.requires_plasmashell_restart() {
+                continue;
+            }
+            let category = adapter.id().to_owned();
+            progress.on_progress(ProgressEvent::Step {
+                category: category.clone(),
+                message: "resetting to default".to_owned(),
+            });
+            let fallback = adapter.fallback();
+            let outcome = match adapter.apply(&fallback) {
+                Ok(outcome) => outcome,
+                Err(err) => Outcome::failed(format!("reset error: {err}")),
+            };
+            items[idx] = Some(ApplyItem {
+                category,
+                status: outcome.status,
+                message: outcome.message,
+                issues: Vec::new(),
+            });
+        }
+
+        let restart_note = finish_plasmashell_restart(progress);
+        if let Some(note) = restart_note {
+            for (idx, item) in items.iter_mut().enumerate() {
+                if adapters[idx].requires_plasmashell_restart() {
+                    if let Some(item) = item {
+                        item.message = format!("{}; {note}", item.message);
+                    }
+                }
+            }
+        }
+
+        if hook_active {
+            shell_hook.end(progress);
+        }
+    }
+
+    let items: Vec<ApplyItem> = items.into_iter().flatten().collect();
     let has_failure = items
         .iter()
         .any(|i| matches!(i.status, OutcomeStatus::Failed));

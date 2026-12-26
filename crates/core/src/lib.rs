@@ -6,6 +6,7 @@ pub mod error;
 pub mod lock;
 pub mod ops;
 pub mod progress;
+pub mod shell;
 pub mod snapshot;
 pub mod state;
 pub mod storage;

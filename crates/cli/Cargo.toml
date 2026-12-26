@@ -16,6 +16,7 @@ clap_complete.workspace = true
 indicatif.workspace = true
 inquire.workspace = true
 kapture-core = { path = "../core" }
+kapture-overlay = { path = "../overlay" }
 serde_json.workspace = true
 
 

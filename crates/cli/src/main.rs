@@ -585,7 +585,11 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
     } else {
         "Applying snapshot..."
     });
-    let report = ops::apply_snapshot(&store, name, dry_run, &progress)?;
+    let noop_hook = kapture_core::progress::NoopShellRestartHook;
+    let overlay_hook = kapture_overlay::OverlayShellHook::new();
+    let hook: &dyn kapture_core::progress::ShellRestartHook =
+        if dry_run { &noop_hook } else { &overlay_hook };
+    let report = ops::apply_snapshot(&store, name, dry_run, &progress, hook)?;
     if dry_run {
         progress.finish_clear();
     } else {
@@ -875,7 +879,8 @@ fn run_reset() -> Result<(), kapture_core::error::CoreError> {
     }
 
     let progress = ui::ApplyProgress::new("Resetting to KDE defaults...");
-    let report = ops::reset_to_defaults(&store, &progress)?;
+    let overlay_hook = kapture_overlay::OverlayShellHook::new();
+    let report = ops::reset_to_defaults(&store, &progress, &overlay_hook)?;
     progress.finish_success("Reset finished");
     print_apply_report(&report);
     Ok(())

@@ -29,3 +29,22 @@ impl Prompter for DenyPrompter {
         false
     }
 }
+
+/// Hook used by apply/reset around a plasmashell restart window (e.g. overlay).
+pub trait ShellRestartHook {
+    /// Called before stopping plasmashell. Blocks until ready.
+    /// Returns true when active and `end()` must be called.
+    fn begin(&self, progress: &dyn ProgressSink) -> bool;
+    /// Called after plasmashell restart/recovery finishes.
+    fn end(&self, progress: &dyn ProgressSink);
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopShellRestartHook;
+
+impl ShellRestartHook for NoopShellRestartHook {
+    fn begin(&self, _progress: &dyn ProgressSink) -> bool {
+        false
+    }
+    fn end(&self, _progress: &dyn ProgressSink) {}
+}

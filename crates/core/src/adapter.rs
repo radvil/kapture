@@ -64,4 +64,8 @@ pub trait Adapter {
     fn validate(&self, saved: &Value) -> Vec<Issue>;
     fn apply(&self, saved: &Value) -> Result<Outcome>;
     fn fallback(&self) -> Value;
+    /// Whether applying this adapter may require a plasmashell restart.
+    fn requires_plasmashell_restart(&self) -> bool {
+        false
+    }
 }
