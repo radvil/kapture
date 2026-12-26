@@ -94,10 +94,16 @@ impl ApplyProgress {
     }
 
     pub fn step(&self, category: &str, message: &str) {
+        let styled_msg =
+            if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+                format!("\x1b[2m{message}\x1b[0m")
+            } else {
+                message.to_owned()
+            };
         if let Some(pb) = &self.spinner {
-            pb.set_message(format!("{category}: {message}"));
+            pb.set_message(format!("{category}: {styled_msg}"));
         } else {
-            eprintln!("[{category}] {message}");
+            eprintln!("[{category}] {styled_msg}");
         }
     }
 
