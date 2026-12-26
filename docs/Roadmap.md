@@ -9,7 +9,7 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later
 - Self-update (`kapture upgrade`) is merged to `main`; the next tagged release (v1.1.0) ships it.
 - Apply overlay milestone 2 (fades) is completed and merged to `main`.
 - Overlay loader redesign is completed and merged to `main`: ASCII-sequence-matched ping-pong conveyor (`7c4ff7c`) plus frame-stepped variant (`8d66ad9`), verified by the developer on real overlay.
-- Next up: apply controls (flags), then apply overlay polish, then M7.1 TUI.
+- Next up: M7.1 TUI (apply overlay polish restart-audit done; `wgpu` only if fade stutter is observed).
 
 ## Decisions (active)
 
@@ -29,10 +29,10 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first, TUI later
 - [x] **Apply overlay milestone 2:** FadeIn -> Hold (optional animation) -> FadeOut driven by frame callbacks/elapsed time; start apply after fade-in completes; tune timeout/feel. Merged (`ae1c2b8`); durations configurable via `fadeInMs`/`fadeOutMs`, `show-loader` flags override per run.
 - [x] **Overlay loader redesign:** ping-pong conveyor loader matching the developer's ASCII sequence, plus frame-stepped variant. Merged (`7c4ff7c`, `8d66ad9`).
 - [ ] **Apply controls (flags):** `apply`/`reset` support `--no-overlay` to skip the GUI loader, and selective category/item skip flags (e.g. skip wallpaper) so users can apply only what they want; summary reports skipped items.
-- [ ] **Apply overlay polish:** reduce remaining plasmashell restarts by applying more categories live where safe (audit + targeted fixes). Evaluate `wgpu` only if CPU fades stutter.
+- [x] **Apply overlay polish (restart audit):** audited — only `wallpaper` and `panel-layout` require plasmashell restart (they restore `plasma-org.kde.plasma.desktop-appletsrc`/`plasmashellrc`, which plasmashell owns/writes at runtime; no safe full-layout live reload path). Centralized restart kept. `wgpu` fade path remains conditional, only if CPU fades stutter on real KDE/Wayland.
 - [ ] **M7.1 — TUI:** ratatui/crossterm list+detail view with save/update/remove/apply and change preview.
 
 ## Notes
 
 - v1 command surface and architecture remain as implemented in `main` (see git history and `docs/testing-guide.md`).
-- `task/kapture-upgrade`, `task/overlay-fades`, `task/pingpong-loader`, and `task/loader-stepped-variant` ran under the team workflow and merged to `main` (`70051af`, `ae1c2b8`, `7c4ff7c`, `8d66ad9`). Next: apply overlay polish.
+- `task/kapture-upgrade`, `task/overlay-fades`, `task/pingpong-loader`, `task/loader-stepped-variant`, and `task/apply-controls` ran under the team workflow and merged to `main` (`70051af`, `ae1c2b8`, `7c4ff7c`, `8d66ad9`, `fecbc01`). Next: M7.1 TUI.
