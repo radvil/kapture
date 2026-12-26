@@ -36,4 +36,4 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first
 ## Notes
 
 - v1 command surface and architecture remain as implemented in `main` (see git history and `docs/testing-guide.md`).
-- `task/restart-audit` contains a doc-only audit commit (`03669ef`) if you want to merge it; this roadmap reflects the same outcome.
+- `task/restart-audit` doc audit merged; restart-reduction closed as no safe full-layout live reload path.
