@@ -90,16 +90,16 @@ impl DefaultLoaderRenderer {
                     palette.background, palette.head, palette.dot_head
                 );
             }
-            let bg = palette.background;
+            let bg = (0, 0, 0);
             return Self {
-                background: (bg.0, bg.1, bg.2, 255),
+                background: (0, 0, 0, 255),
                 bar_stops: gradient(palette.head, bg, &[0.0, 0.16, 0.34, 0.52, 0.70, 0.86, 1.0]),
                 dot_stops: gradient(palette.dot_head, bg, &[0.0, 0.3, 0.55, 0.8]),
             };
         }
         Self {
             // Fallback when not on Alacritty / config missing or partial.
-            background: FALLBACK_BACKGROUND,
+            background: (0, 0, 0, 255),
             bar_stops: FALLBACK_BAR_STOPS.to_vec(),
             dot_stops: FALLBACK_DOT_STOPS.to_vec(),
         }
@@ -109,7 +109,6 @@ impl DefaultLoaderRenderer {
 /// Fallback palette used whenever the terminal palette cannot be loaded
 /// (not on Alacritty, config missing/unreadable/partial, triggered from a
 /// context without `HOME`/`XDG_CONFIG_HOME`, …).
-const FALLBACK_BACKGROUND: (u8, u8, u8, u8) = (18, 18, 20, 255);
 const FALLBACK_BAR_STOPS: [(u8, u8, u8); 7] = [
     (255, 140, 90),
     (225, 110, 65),
@@ -249,21 +248,25 @@ fn draw_bar_loader(
     // docs/animation-sequence.txt. One continuous conveyor: no parked
     // dwell, no in-place edge pause. Each step is one slot movement.
     //
-    // Cycle (38 steps, mirrored):
+    // Cycle (46 steps: 19 leftward + 8 pause + 19 rightward):
     //   right end: smalls shrink -> bigs grow in from right
     //   travel left: bigs slide left, smalls fill in behind
     //   exit left:  bigs slide off the left edge, smalls slide to fill
     //   left end:   smalls shrink -> bigs grow in from left
+    //   pause:      hold after left disappear before traveling back right
     //   travel right / exit right: mirror
     const SLOTS: usize = 9;
     const CLUSTER: usize = 5;
-    const STEP_MS: f32 = 30.0;
+    const STEP_MS: f32 = 45.0;
     const SHRINK_STEPS: f32 = 5.0;
     const GROW_STEPS: f32 = 5.0;
     const TRAVEL_STEPS: f32 = 4.0;
     const EXIT_STEPS: f32 = 5.0;
     const HALF: f32 = SHRINK_STEPS + GROW_STEPS + TRAVEL_STEPS + EXIT_STEPS; // 19
-    const CYCLE_STEPS: f32 = HALF * 2.0; // 38
+                                                                             // Pause after cluster disappears to the left, before traveling back right.
+                                                                             // Duration = travel-right time + travel-left time.
+    const LEFT_PAUSE_STEPS: f32 = TRAVEL_STEPS + TRAVEL_STEPS; // 8
+    const CYCLE_STEPS: f32 = HALF + LEFT_PAUSE_STEPS + HALF; // 46
 
     let Some(mut pixmap) =
         tiny_skia::PixmapMut::from_bytes(frame.pixels, frame.width, frame.height)
@@ -272,7 +275,7 @@ fn draw_bar_loader(
     };
 
     let min_dim = frame.width.min(frame.height) as f32;
-    let block_h = (min_dim * 0.0275).clamp(12.0, 32.0);
+    let block_h = (min_dim * 0.01375).clamp(6.0, 16.0);
     let pitch = block_h * 1.25;
     let seam = (pitch * 0.08).max(2.0);
     let small = block_h * 0.34;
@@ -290,7 +293,17 @@ fn draw_bar_loader(
     let (big_start, big_len, small_start, small_len, moving_right) = if p < HALF {
         phase_state(p, false)
     } else {
-        phase_state(p - HALF, true)
+        let p2 = p - HALF; // rightward half + left-side pause
+        if p2 < SHRINK_STEPS {
+            // Smalls shrink at left end until fully gone.
+            phase_state(p2, true)
+        } else if p2 < SHRINK_STEPS + LEFT_PAUSE_STEPS {
+            // Hold on empty track before building back to travel right.
+            phase_state(SHRINK_STEPS, true)
+        } else {
+            // Grow bigs at left, travel right, exit right.
+            phase_state(p2 - LEFT_PAUSE_STEPS, true)
+        }
     };
 
     let mut paint = tiny_skia::Paint {
