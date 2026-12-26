@@ -21,8 +21,20 @@ pub fn green(text: &str) -> String {
 pub fn yellow(text: &str) -> String {
     paint(text, "33")
 }
+pub fn red(text: &str) -> String {
+    paint(text, "31")
+}
+
 pub fn blue(text: &str) -> String {
     paint(text, "34")
+}
+
+pub fn dim(text: &str) -> String {
+    paint(text, "2")
+}
+
+pub fn bold(text: &str) -> String {
+    paint(text, "1")
 }
 
 pub fn blue_chip(text: &str) -> String {

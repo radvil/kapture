@@ -139,7 +139,7 @@ fn run_completions(shell: Shell) {
 }
 
 fn print_report(report: &DoctorReport) {
-    println!("kapture doctor");
+    println!("{}", ui::bold("kapture doctor"));
     println!();
 
     let mut ok_count = 0usize;
@@ -150,28 +150,34 @@ fn print_report(report: &DoctorReport) {
         let marker = match check.status {
             CheckStatus::Ok => {
                 ok_count += 1;
-                "[ok]"
+                ui::green(&format!("{:<7}", "[ok]"))
             }
             CheckStatus::Warning => {
                 warning_count += 1;
-                "[warn]"
+                ui::yellow(&format!("{:<7}", "[warn]"))
             }
             CheckStatus::Missing => {
                 missing_count += 1;
-                "[miss]"
+                ui::red(&format!("{:<7}", "[miss]"))
             }
         };
 
-        println!("{marker:<7} {:<34} {}", check.name, check.details);
+        println!("{} {:<34} {}", marker, check.name, check.details);
     }
 
     println!();
     println!("Summary: {ok_count} ok, {warning_count} warning(s), {missing_count} missing");
 
     if report.is_ready() {
-        println!("Status: ready for basic kapture workflows.");
+        println!(
+            "{} ready for basic kapture workflows.",
+            ui::green("Status:")
+        );
     } else {
-        println!("Status: missing required dependencies; install/fix missing items before using kapture.");
+        println!(
+            "{} missing required dependencies; install/fix missing items before using kapture.",
+            ui::red("Status:")
+        );
     }
 }
 
@@ -202,7 +208,10 @@ fn run_save(name: &str, description: Option<String>) -> Result<(), kapture_core:
         }
         Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
             progress.finish_clear();
-            println!("Snapshot limit reached ({limit}). No changes made.");
+            println!(
+                "{} Snapshot limit reached ({limit}). No changes made.",
+                ui::yellow("!")
+            );
             Ok(())
         }
         Err(err) => {
@@ -213,14 +222,24 @@ fn run_save(name: &str, description: Option<String>) -> Result<(), kapture_core:
 }
 
 fn print_save_outcome(outcome: &SaveOutcome) {
-    println!("Saved snapshot '{}'.", outcome.saved.name);
+    println!(
+        "{} Saved snapshot '{}'.",
+        ui::green("✓"),
+        outcome.saved.name
+    );
     if let Some(desc) = &outcome.saved.description {
-        println!("Description: {desc}");
+        println!("  Description: {desc}");
     }
-    println!("Created: {}", outcome.saved.created_at);
-    println!("Categories: {}", outcome.saved.categories.len());
+    println!(
+        "  Created: {}",
+        format_date_short(&outcome.saved.created_at)
+    );
+    println!("  Categories: {}", outcome.saved.categories.len());
     if let Some(oldest) = &outcome.removed_oldest {
-        println!("Removed oldest unpinned snapshot: {oldest}");
+        println!(
+            "  {} Removed oldest unpinned snapshot: {oldest}",
+            ui::yellow("!")
+        );
     }
 }
 
@@ -256,7 +275,10 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
     let (snapshots, last_applied) = ops::list_snapshots(&store)?;
     if snapshots.is_empty() {
-        println!("No snapshots.");
+        println!(
+            "{} No snapshots yet. Use `kapture save <name>` to create one.",
+            ui::info_prefix()
+        );
         return Ok(());
     }
 
@@ -315,18 +337,39 @@ fn run_show(name: &str, json: bool) -> Result<(), kapture_core::error::CoreError
         return Ok(());
     }
 
-    println!("Name: {}", snapshot.name);
+    println!("{} {}", ui::bold("Name:"), snapshot.name);
     println!(
-        "Description: {}",
+        "{} {}",
+        ui::bold("Description:"),
         snapshot.description.clone().unwrap_or_default()
     );
-    println!("Created: {}", snapshot.created_at);
-    println!("Updated: {}", snapshot.updated_at);
-    println!("Pinned: {}", snapshot.pinned);
-    println!("Schema version: {}", snapshot.schema_version);
-    println!("Categories ({}):", snapshot.categories.len());
+    println!(
+        "{} {}",
+        ui::bold("Created:"),
+        format_date_short(&snapshot.created_at)
+    );
+    println!(
+        "{} {}",
+        ui::bold("Updated:"),
+        format_date_short(&snapshot.updated_at)
+    );
+    println!(
+        "{} {}",
+        ui::bold("Pinned:"),
+        if snapshot.pinned {
+            ui::green("yes")
+        } else {
+            "no".to_owned()
+        }
+    );
+    println!("{} {}", ui::bold("Schema:"), snapshot.schema_version);
+    println!("{} {}", ui::bold("Categories:"), snapshot.categories.len());
     for (id, value) in &snapshot.categories {
-        println!("- {id}: {}", summarize_value(value));
+        println!(
+            "  {} {}",
+            ui::dim(&format!("{id}:")),
+            summarize_value(value)
+        );
     }
     Ok(())
 }
@@ -366,7 +409,7 @@ fn run_remove(name: &str) -> Result<(), kapture_core::error::CoreError> {
     }
     let store = store()?;
     ops::remove_snapshot(&store, name)?;
-    println!("Removed snapshot '{name}'.");
+    println!("{} Removed snapshot '{name}'.", ui::green("✓"));
     Ok(())
 }
 
@@ -375,9 +418,9 @@ fn run_update(name: &str) -> Result<(), kapture_core::error::CoreError> {
     let progress = ui::ApplyProgress::plain("Capturing current setup...");
     let snapshot = ops::update_snapshot(&store, name, &progress)?;
     progress.finish_success("Snapshot updated");
-    println!("Updated snapshot '{}'.", snapshot.name);
-    println!("Updated at: {}", snapshot.updated_at);
-    println!("Categories: {}", snapshot.categories.len());
+    println!("{} Updated snapshot '{}'.", ui::green("✓"), snapshot.name);
+    println!("  Updated at: {}", format_date_short(&snapshot.updated_at));
+    println!("  Categories: {}", snapshot.categories.len());
     Ok(())
 }
 
@@ -407,7 +450,7 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                     .min_by(|a, b| a.created_at.cmp(&b.created_at).then(a.name.cmp(&b.name)));
                 match oldest_unpinned {
                     None => {
-                        println!("Cannot save: all snapshots are pinned and the limit ({}) is reached. No changes made.", cfg.max_snapshots);
+                        println!("{} Cannot save: all snapshots are pinned and the limit ({}) is reached. No changes made.", ui::yellow("!"), cfg.max_snapshots);
                         return Ok(());
                     }
                     Some(oldest) if oldest.name == name => {
@@ -433,7 +476,7 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                             .ok()
                             .filter(|s| !s.trim().is_empty());
                         if save_name.trim().is_empty() {
-                            println!("Save skipped (no name).");
+                            println!("{} Save skipped (no name provided).", ui::yellow("!"));
                         } else {
                             let save_progress =
                                 ui::ApplyProgress::plain("Capturing current setup...");
@@ -453,7 +496,10 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                                     limit,
                                 }) => {
                                     save_progress.finish_clear();
-                                    println!("Snapshot limit reached ({limit}). No changes made.");
+                                    println!(
+                                        "{} Snapshot limit reached ({limit}). No changes made.",
+                                        ui::yellow("!")
+                                    );
                                     return Ok(());
                                 }
                                 Err(e) => {
@@ -474,7 +520,7 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                     .ok()
                     .filter(|s| !s.trim().is_empty());
                 if save_name.trim().is_empty() {
-                    println!("Save skipped (no name).");
+                    println!("{} Save skipped (no name provided).", ui::yellow("!"));
                 } else {
                     let save_progress = ui::ApplyProgress::plain("Capturing current setup...");
                     match ops::save_snapshot(
@@ -491,7 +537,10 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                         }
                         Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
                             save_progress.finish_clear();
-                            println!("Snapshot limit reached ({limit}). No changes made.");
+                            println!(
+                                "{} Snapshot limit reached ({limit}). No changes made.",
+                                ui::yellow("!")
+                            );
                             return Ok(());
                         }
                         Err(e) => {
@@ -608,9 +657,9 @@ fn run_pin(name: &str, pinned: bool) -> Result<(), kapture_core::error::CoreErro
     let store = store()?;
     let snapshot = ops::pin_snapshot(&store, name, pinned)?;
     if pinned {
-        println!("Pinned snapshot '{}'.", snapshot.name);
+        println!("{} Pinned snapshot '{}'.", ui::green("✓"), snapshot.name);
     } else {
-        println!("Unpinned snapshot '{}'.", snapshot.name);
+        println!("{} Unpinned snapshot '{}'.", ui::green("✓"), snapshot.name);
     }
     Ok(())
 }
@@ -618,7 +667,11 @@ fn run_pin(name: &str, pinned: bool) -> Result<(), kapture_core::error::CoreErro
 fn run_rename(old: &str, new: &str) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
     let snapshot = ops::rename_snapshot(&store, old, new)?;
-    println!("Renamed snapshot to '{}'.", snapshot.name);
+    println!(
+        "{} Renamed snapshot to '{}'.",
+        ui::green("✓"),
+        snapshot.name
+    );
     Ok(())
 }
 
@@ -636,18 +689,38 @@ fn run_status() -> Result<(), kapture_core::error::CoreError> {
     progress.finish_clear();
     match report.last_applied {
         Some(last) => {
-            println!("Last applied: {}", last.snapshot_name);
-            println!("Applied at: {}", last.applied_at);
-            println!("Partial: {}", if last.partial { "yes" } else { "no" });
+            println!("{} {}", ui::bold("Last applied:"), last.snapshot_name);
+            println!(
+                "{} {}",
+                ui::bold("Applied at:"),
+                format_date_short(&last.applied_at)
+            );
+            println!(
+                "{} {}",
+                ui::bold("Partial:"),
+                if last.partial {
+                    ui::yellow("yes")
+                } else {
+                    "no".to_owned()
+                }
+            );
             match report.changed_since_last_apply {
-                Some(true) => println!("Changed since last apply: yes"),
-                Some(false) => println!("Changed since last apply: no"),
+                Some(true) => println!(
+                    "{} {}",
+                    ui::bold("Changed since last apply:"),
+                    ui::yellow("yes")
+                ),
+                Some(false) => println!("{} no", ui::bold("Changed since last apply:")),
                 None => {
-                    println!("Changed since last apply: unknown (snapshot missing or unavailable)");
+                    println!(
+                        "{} {}",
+                        ui::bold("Changed since last apply:"),
+                        ui::yellow("unknown (snapshot missing or unavailable)")
+                    );
                 }
             }
         }
-        None => println!("No snapshot has been applied yet."),
+        None => println!("{} No snapshot has been applied yet.", ui::info_prefix()),
     }
     Ok(())
 }
@@ -658,39 +731,68 @@ fn run_diff(name: &str, other: Option<&str>) -> Result<(), kapture_core::error::
     let entries = ops::diff_snapshots(&store, name, other, &progress)?;
     progress.finish_clear();
     let target = other.unwrap_or("<current setup>");
-    println!("Diff: {name} vs {target}");
+    println!("{} {name} vs {target}", ui::bold("Diff:"));
     let mut changed = 0usize;
     for e in entries {
         if e.changed {
             changed += 1;
-            println!("- {:<20} changed  {}", e.category, e.details);
+            println!(
+                "  {} {:<20} {} {}",
+                ui::yellow("~"),
+                e.category,
+                ui::dim("changed"),
+                e.details
+            );
         } else {
-            println!("- {:<20} same", e.category);
+            println!(
+                "  {} {:<20} {}",
+                ui::green("✓"),
+                e.category,
+                ui::dim("same")
+            );
         }
     }
     println!();
-    println!("Changed categories: {changed}");
+    println!("{} {changed}", ui::bold("Changed categories:"));
     Ok(())
 }
 
 fn run_check(name: &str) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
     let items = ops::check_snapshot(&store, name)?;
-    println!("Check snapshot '{name}' (value/structure checks; does not verify installed packages/resources on disk):");
+    println!(
+        "{} '{name}' {}",
+        ui::bold("Check snapshot"),
+        ui::dim("(value/structure checks; does not verify installed packages/resources)")
+    );
     let mut issues = 0usize;
     for item in items {
         if item.issues.is_empty() {
-            println!("- {:<20} ok", item.category);
+            println!(
+                "  {} {:<20} {}",
+                ui::green("✓"),
+                item.category,
+                ui::dim("ok")
+            );
         } else {
             issues += item.issues.len();
-            println!("- {:<20} {} issue(s)", item.category, item.issues.len());
+            println!(
+                "  {} {:<20} {} issue(s)",
+                ui::red("✗"),
+                item.category,
+                item.issues.len()
+            );
             for issue in item.issues {
-                println!("  issue: {}", issue.message);
+                println!("    {} {}", ui::yellow("!"), issue.message);
             }
         }
     }
     println!();
-    println!("Total issues: {issues}");
+    if issues == 0 {
+        println!("{} No issues found.", ui::green("✓"));
+    } else {
+        println!("{} {issues} issue(s) found.", ui::yellow("!"));
+    }
     Ok(())
 }
 
