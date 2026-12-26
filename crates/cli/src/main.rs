@@ -48,6 +48,12 @@ enum Command {
         /// Print planned changes only
         #[arg(long)]
         dry_run: bool,
+        /// Skip the GUI overlay/loader
+        #[arg(long)]
+        no_overlay: bool,
+        /// Skip categories by id (repeatable, comma-separated)
+        #[arg(long = "skip", value_delimiter = ',', action = clap::ArgAction::Append)]
+        skip: Vec<String>,
     },
     /// Pin a snapshot.
     Pin { name: String },
@@ -64,7 +70,11 @@ enum Command {
     /// Check snapshot resources/values without applying.
     Check { name: String },
     /// Reset to KDE defaults for all categories.
-    Reset,
+    Reset {
+        /// Skip the GUI overlay/loader
+        #[arg(long)]
+        no_overlay: bool,
+    },
     /// Update kapture itself to the latest release.
     Upgrade {
         /// Only check whether a newer version exists
@@ -123,7 +133,12 @@ fn main() -> ExitCode {
         Command::Show { name, json } => run_show(&name, json),
         Command::Remove { name } => run_remove(&name),
         Command::Update { name } => run_update(&name),
-        Command::Apply { name, dry_run } => run_apply(&name, dry_run),
+        Command::Apply {
+            name,
+            dry_run,
+            no_overlay,
+            skip,
+        } => run_apply(&name, dry_run, no_overlay, &skip),
         Command::Pin { name } => run_pin(&name, true),
         Command::Unpin { name } => run_pin(&name, false),
         Command::Rename { old, new } => run_rename(&old, &new),
@@ -131,7 +146,7 @@ fn main() -> ExitCode {
         Command::Status => run_status(),
         Command::Diff { name, other } => run_diff(&name, other.as_deref()),
         Command::Check { name } => run_check(&name),
-        Command::Reset => run_reset(),
+        Command::Reset { no_overlay } => run_reset(no_overlay),
         Command::Upgrade { check } => run_upgrade(check),
         Command::ShowLoader {
             duration,
@@ -834,7 +849,12 @@ fn run_update(name: &str) -> Result<(), kapture_core::error::CoreError> {
     clippy::too_many_lines,
     reason = "combined M2.2+M3.1 interactive apply flow; split in follow-up refactor"
 )]
-fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreError> {
+fn run_apply(
+    name: &str,
+    dry_run: bool,
+    no_overlay: bool,
+    skip: &[String],
+) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
 
     if !dry_run {
@@ -968,9 +988,12 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
     let noop_hook = kapture_core::progress::NoopShellRestartHook;
     let (fade_in, fade_out) = overlay_fades(&store);
     let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
-    let hook: &dyn kapture_core::progress::ShellRestartHook =
-        if dry_run { &noop_hook } else { &overlay_hook };
-    let report = ops::apply_snapshot(&store, name, dry_run, &progress, hook)?;
+    let hook: &dyn kapture_core::progress::ShellRestartHook = if dry_run || no_overlay {
+        &noop_hook
+    } else {
+        &overlay_hook
+    };
+    let report = ops::apply_snapshot(&store, name, dry_run, skip, &progress, hook)?;
     if dry_run {
         progress.finish_clear();
     } else {
@@ -1212,7 +1235,7 @@ fn run_check(name: &str) -> Result<(), kapture_core::error::CoreError> {
     Ok(())
 }
 
-fn run_reset() -> Result<(), kapture_core::error::CoreError> {
+fn run_reset(no_overlay: bool) -> Result<(), kapture_core::error::CoreError> {
     let ok = Confirm::new("Reset all categories to KDE defaults?")
         .with_default(false)
         .prompt()
@@ -1260,9 +1283,15 @@ fn run_reset() -> Result<(), kapture_core::error::CoreError> {
     }
 
     let progress = ui::ApplyProgress::new("Resetting to KDE defaults...");
+    let noop_hook = kapture_core::progress::NoopShellRestartHook;
     let (fade_in, fade_out) = overlay_fades(&store);
     let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
-    let report = ops::reset_to_defaults(&store, &progress, &overlay_hook)?;
+    let hook: &dyn kapture_core::progress::ShellRestartHook = if no_overlay {
+        &noop_hook
+    } else {
+        &overlay_hook
+    };
+    let report = ops::reset_to_defaults(&store, &progress, hook)?;
     progress.finish_success("Reset finished");
     print_apply_report(&report);
     Ok(())
