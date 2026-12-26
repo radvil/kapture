@@ -148,33 +148,6 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
     }
     let duration = duration.min(10.0);
     println!("{} Starting overlay...", ui::info_prefix());
-    let screenshot = match kapture_overlay::capture_screenshot() {
-        Ok(s) => {
-            println!(
-                "{} Screenshot captured ({}x{}).",
-                ui::info_prefix(),
-                s.width,
-                s.height
-            );
-            Some(s)
-        }
-        Err(e) => {
-            println!(
-                "{} Screenshot unavailable, using solid fallback: {e}",
-                ui::yellow("!")
-            );
-            None
-        }
-    };
-    let active = kapture_overlay::active_output_name();
-    if let Some(name) = &active {
-        println!("{} Active output: {name}", ui::info_prefix());
-    } else {
-        println!(
-            "{} Active output not detected, using solid fallback on all outputs.",
-            ui::yellow("!")
-        );
-    }
     let handle = kapture_overlay::OverlayHandle::start().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
     })?;
@@ -182,7 +155,7 @@ fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> 
         "{} Showing overlay for {duration:.2}s (max 10s)...",
         ui::info_prefix()
     );
-    handle.show(screenshot, active).map_err(|e| {
+    handle.show().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay show failed: {e}"))
     })?;
     std::thread::sleep(std::time::Duration::from_secs_f64(duration));
