@@ -33,6 +33,9 @@ pub enum CoreError {
 
     #[error("cannot delete source snapshot '{name}' to make room (limit {limit}) because it is the snapshot being applied. Skip saving or cancel.")]
     CannotDeleteSource { name: String, limit: u32 },
+
+    #[error("{0}")]
+    Message(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
