@@ -1,9 +1,10 @@
+mod ui;
+
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use inquire::{Confirm, Select};
 use kapture_core::doctor::{self, CheckStatus, DoctorReport};
 use kapture_core::ops::{self, ApplyReport, LimitAction, LimitPrompter, SaveOutcome};
-use kapture_core::progress::{ProgressEvent, ProgressSink};
 use kapture_core::storage::Store;
 use std::io;
 use std::process::ExitCode;
@@ -89,17 +90,7 @@ impl LimitPrompter for CliPrompter {
     }
 }
 
-struct CliProgress;
-
-impl ProgressSink for CliProgress {
-    fn on_progress(&self, event: ProgressEvent) {
-        match event {
-            ProgressEvent::Info(msg) => println!("[info] {msg}"),
-            ProgressEvent::Step { category, message } => println!("[{category}] {message}"),
-            ProgressEvent::Warning(msg) => eprintln!("[warn] {msg}"),
-        }
-    }
-}
+// Progress rendering lives in ui::ApplyProgress.
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -201,16 +192,23 @@ fn run_save(name: &str, description: Option<String>) -> Result<(), kapture_core:
         );
         return Ok(());
     }
-    match ops::save_snapshot(&store, name, description, false, &CliPrompter, &CliProgress) {
+    let progress = ui::ApplyProgress::plain("Capturing current setup...");
+    let result = ops::save_snapshot(&store, name, description, false, &CliPrompter, &progress);
+    match result {
         Ok(outcome) => {
+            progress.finish_success("Snapshot captured");
             print_save_outcome(&outcome);
             Ok(())
         }
         Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
+            progress.finish_clear();
             println!("Snapshot limit reached ({limit}). No changes made.");
             Ok(())
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            progress.finish_clear();
+            Err(err)
+        }
     }
 }
 
@@ -269,18 +267,19 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
     for s in snapshots {
         let is_last = last_applied.as_deref() == Some(s.name.as_str());
         let name_plain = format!("{:<22}", s.name);
-        let name_colored = if is_last {
-            let name = &s.name;
-            format!("\x1b[44;97m {name} \x1b[0m")
+        let use_chip = is_last && ui::colors_enabled();
+        let name_colored = if use_chip {
+            ui::blue_chip(&s.name)
         } else {
-            format!("\x1b[34m{name_plain}\x1b[0m")
+            ui::blue(&name_plain)
         };
 
         let pin_plain = if s.pinned { "yes" } else { "no" };
+        let pin_padded = format!("{pin_plain:<8}");
         let pin_colored = if s.pinned {
-            format!("\x1b[32m{pin_plain:<8}\x1b[0m")
+            ui::green(&pin_padded)
         } else {
-            format!("{pin_plain:<8}")
+            pin_padded
         };
 
         let created = format_date_short(&s.created_at);
@@ -288,7 +287,7 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
         let desc = clamp_desc(s.description.as_deref(), 20);
 
         // For the blue-chip case, we print the chip and then pad manually.
-        if is_last {
+        if use_chip {
             // chip has visible length = name.len() + 2 spaces; pad to 22 visible chars
             let visible = s.name.chars().count() + 2;
             let pad = 22usize.saturating_sub(visible);
@@ -300,7 +299,7 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
     }
     if let Some(last) = last_applied {
         println!();
-        println!("\x1b[34m*\x1b[0m last applied: {last}");
+        println!("{} last applied: {last}", ui::blue("*"));
     }
     Ok(())
 }
@@ -373,7 +372,9 @@ fn run_remove(name: &str) -> Result<(), kapture_core::error::CoreError> {
 
 fn run_update(name: &str) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
-    let snapshot = ops::update_snapshot(&store, name, &CliProgress)?;
+    let progress = ui::ApplyProgress::plain("Capturing current setup...");
+    let snapshot = ops::update_snapshot(&store, name, &progress)?;
+    progress.finish_success("Snapshot updated");
     println!("Updated snapshot '{}'.", snapshot.name);
     println!("Updated at: {}", snapshot.updated_at);
     println!("Categories: {}", snapshot.categories.len());
@@ -434,22 +435,29 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                         if save_name.trim().is_empty() {
                             println!("Save skipped (no name).");
                         } else {
+                            let save_progress =
+                                ui::ApplyProgress::plain("Capturing current setup...");
                             match ops::save_snapshot(
                                 &store,
                                 save_name.trim(),
                                 save_desc,
                                 false,
                                 &CliPrompter,
-                                &CliProgress,
+                                &save_progress,
                             ) {
-                                Ok(out) => print_save_outcome(&out),
+                                Ok(out) => {
+                                    save_progress.finish_success("Snapshot captured");
+                                    print_save_outcome(&out);
+                                }
                                 Err(kapture_core::error::CoreError::SnapshotLimitReached {
                                     limit,
                                 }) => {
+                                    save_progress.finish_clear();
                                     println!("Snapshot limit reached ({limit}). No changes made.");
                                     return Ok(());
                                 }
                                 Err(e) => {
+                                    save_progress.finish_clear();
                                     eprintln!("Save failed: {e}");
                                     return Ok(());
                                 }
@@ -468,20 +476,26 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
                 if save_name.trim().is_empty() {
                     println!("Save skipped (no name).");
                 } else {
+                    let save_progress = ui::ApplyProgress::plain("Capturing current setup...");
                     match ops::save_snapshot(
                         &store,
                         save_name.trim(),
                         save_desc,
                         false,
                         &CliPrompter,
-                        &CliProgress,
+                        &save_progress,
                     ) {
-                        Ok(out) => print_save_outcome(&out),
+                        Ok(out) => {
+                            save_progress.finish_success("Snapshot captured");
+                            print_save_outcome(&out);
+                        }
                         Err(kapture_core::error::CoreError::SnapshotLimitReached { limit }) => {
+                            save_progress.finish_clear();
                             println!("Snapshot limit reached ({limit}). No changes made.");
                             return Ok(());
                         }
                         Err(e) => {
+                            save_progress.finish_clear();
                             eprintln!("Save failed: {e}");
                             return Ok(());
                         }
@@ -491,7 +505,17 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
         }
     }
 
-    let report = ops::apply_snapshot(&store, name, dry_run, &CliProgress)?;
+    let progress = ui::ApplyProgress::new(if dry_run {
+        "Checking snapshot (dry run)..."
+    } else {
+        "Applying snapshot..."
+    });
+    let report = ops::apply_snapshot(&store, name, dry_run, &progress)?;
+    if dry_run {
+        progress.finish_clear();
+    } else {
+        progress.finish_success("Apply finished");
+    }
     print_apply_report(&report);
     if !report.dry_run {
         notify_apply(&report);
@@ -534,14 +558,14 @@ fn print_apply_report(report: &ApplyReport) {
     let mut skipped = 0usize;
 
     for item in &report.items {
-        let (status, color) = match item.status {
+        let (status, color_code) = match item.status {
             kapture_core::adapter::OutcomeStatus::Applied => {
                 applied += 1;
-                ("applied", "\x1b[32m")
+                ("applied", "32")
             }
             kapture_core::adapter::OutcomeStatus::Fallback => {
                 fallback += 1;
-                ("fallback", "\x1b[33m")
+                ("fallback", "33")
             }
             kapture_core::adapter::OutcomeStatus::Skipped => {
                 skipped += 1;
@@ -549,13 +573,18 @@ fn print_apply_report(report: &ApplyReport) {
             }
             kapture_core::adapter::OutcomeStatus::Failed => {
                 failed += 1;
-                ("failed", "\x1b[31m")
+                ("failed", "31")
             }
         };
-        let reset = if color.is_empty() { "" } else { "\x1b[0m" };
+        let status_cell = format!("{status:<9}");
+        let status_colored = if color_code.is_empty() {
+            status_cell
+        } else {
+            ui::paint(&status_cell, color_code)
+        };
         println!(
-            "- {:<20} {}{:<9}{} {}",
-            item.category, color, status, reset, item.message
+            "- {:<20} {} {}",
+            item.category, status_colored, item.message
         );
         for issue in &item.issues {
             println!("  issue: {}", issue.message);
@@ -602,7 +631,9 @@ fn run_copy(name: &str, new: &str) -> Result<(), kapture_core::error::CoreError>
 
 fn run_status() -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
-    let report = ops::status(&store, &CliProgress)?;
+    let progress = ui::ApplyProgress::plain("Checking current setup...");
+    let report = ops::status(&store, &progress)?;
+    progress.finish_clear();
     match report.last_applied {
         Some(last) => {
             println!("Last applied: {}", last.snapshot_name);
@@ -623,7 +654,9 @@ fn run_status() -> Result<(), kapture_core::error::CoreError> {
 
 fn run_diff(name: &str, other: Option<&str>) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
-    let entries = ops::diff_snapshots(&store, name, other, &CliProgress)?;
+    let progress = ui::ApplyProgress::plain("Comparing snapshots...");
+    let entries = ops::diff_snapshots(&store, name, other, &progress)?;
+    progress.finish_clear();
     let target = other.unwrap_or("<current setup>");
     println!("Diff: {name} vs {target}");
     let mut changed = 0usize;
@@ -687,21 +720,30 @@ fn run_reset() -> Result<(), kapture_core::error::CoreError> {
             .ok()
             .filter(|s| !s.trim().is_empty());
         if !save_name.trim().is_empty() {
+            let save_progress = ui::ApplyProgress::plain("Capturing current setup...");
             match ops::save_snapshot(
                 &store,
                 save_name.trim(),
                 save_desc,
                 false,
                 &CliPrompter,
-                &CliProgress,
+                &save_progress,
             ) {
-                Ok(out) => print_save_outcome(&out),
-                Err(e) => eprintln!("Save failed/skipped: {e}"),
+                Ok(out) => {
+                    save_progress.finish_success("Snapshot captured");
+                    print_save_outcome(&out);
+                }
+                Err(e) => {
+                    save_progress.finish_clear();
+                    eprintln!("Save failed/skipped: {e}");
+                }
             }
         }
     }
 
-    let report = ops::reset_to_defaults(&store, &CliProgress)?;
+    let progress = ui::ApplyProgress::new("Resetting to KDE defaults...");
+    let report = ops::reset_to_defaults(&store, &progress)?;
+    progress.finish_success("Reset finished");
     print_apply_report(&report);
     Ok(())
 }
