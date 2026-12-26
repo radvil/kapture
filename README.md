@@ -42,6 +42,8 @@ Notes:
 
 ## Build / install
 
+Build release binaries:
+
 ```bash
 cargo build --workspace --release
 ```
@@ -50,13 +52,33 @@ Binaries:
 - `target/release/kapture` (CLI)
 - `target/release/kapture-helper` (restricted login helper)
 
-Install the CLI locally:
+### Install `kapture` (normal user)
 
 ```bash
 cargo install --path crates/cli
 ```
 
-For login-screen apply, install `kapture-helper` to a root-owned location on `PATH` (for example `/usr/local/bin`) so `sudo kapture-helper ...` resolves to a trusted binary.
+This installs `kapture` to `~/.cargo/bin/kapture` (make sure `~/.cargo/bin` is on your `PATH`).
+
+Or copy the release binary:
+
+```bash
+sudo install -m 0755 target/release/kapture /usr/local/bin/kapture
+```
+
+### Install `kapture-helper` (root-owned, required for login-screen apply)
+
+`kapture-helper` is executed via `sudo` by `kapture` during login-screen apply. Install it as **root-owned** in a trusted location:
+
+```bash
+sudo install -o root -g root -m 0755 target/release/kapture-helper /usr/local/bin/kapture-helper
+```
+
+Why root-owned:
+- `sudo` will run this binary with elevated privileges.
+- A user-writable helper in `PATH` would be unsafe to run via `sudo`.
+
+Do **not** run the whole `kapture` command as root. Run `kapture` as your normal user; it elevates only the restricted login helper step.
 
 ## Shell completions
 
