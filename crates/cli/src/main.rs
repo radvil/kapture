@@ -493,7 +493,31 @@ fn run_apply(name: &str, dry_run: bool) -> Result<(), kapture_core::error::CoreE
 
     let report = ops::apply_snapshot(&store, name, dry_run, &CliProgress)?;
     print_apply_report(&report);
+    if !report.dry_run {
+        notify_apply(&report);
+    }
     Ok(())
+}
+
+fn notify_apply(report: &ApplyReport) {
+    let mut applied = 0usize;
+    let mut fallback = 0usize;
+    let mut failed = 0usize;
+    for item in &report.items {
+        match item.status {
+            kapture_core::adapter::OutcomeStatus::Applied => applied += 1,
+            kapture_core::adapter::OutcomeStatus::Fallback => fallback += 1,
+            kapture_core::adapter::OutcomeStatus::Failed => failed += 1,
+            kapture_core::adapter::OutcomeStatus::Skipped => {}
+        }
+    }
+    let body = format!(
+        "Snapshot '{}' applied ({} applied, {} fallback, {} failed)",
+        report.snapshot_name, applied, fallback, failed
+    );
+    let _ = std::process::Command::new("notify-send")
+        .args(["Kapture", &body])
+        .status();
 }
 
 fn print_apply_report(report: &ApplyReport) {
