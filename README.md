@@ -40,54 +40,58 @@ Notes:
 - `apply --dry-run` prints planned changes only.
 - `apply` can optionally save the current setup first.
 
-## Build / install
+## Install
 
-Build release binaries:
+Recommended: the one-line installer (prebuilt static Linux x86_64 binaries, checksum-verified).
+The same command works in both bash and fish (fish pipes the script to `bash`):
 
 ```bash
-cargo build --workspace --release
+curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.0.0/install.sh | bash
 ```
 
-Binaries:
-- `target/release/kapture` (CLI)
-- `target/release/kapture-helper` (restricted login helper)
-
-### Install `kapture` (normal user)
-
-```bash
-cargo install --path crates/cli
+```fish
+curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.0.0/install.sh | bash
 ```
 
-This installs `kapture` to `~/.cargo/bin/kapture` (make sure `~/.cargo/bin` is on your `PATH`).
+The installer:
 
-Or copy the release binary:
+- checks for Linux on x86_64 and for `curl`, `tar`, and `sha256sum`/`shasum`,
+- downloads the pinned `v1.0.0` release tarball and verifies its SHA-256 checksum before installing anything,
+- installs `kapture` and `kapture-helper` as root-owned binaries in `/usr/local/bin` (via `sudo`), plus license files in `/usr/local/share/doc/kapture`,
+- installs bash and fish shell completions for your user,
+- runs `kapture doctor` as a post-install check.
+
+Re-run the same command to upgrade/reinstall. For a newer release, use that version's URL (replace `v1.0.0` in the script URL), or set `KAPTURE_VERSION=<version>`.
+
+Verify the install:
 
 ```bash
-sudo install -m 0755 target/release/kapture /usr/local/bin/kapture
+kapture --version
+kapture doctor
 ```
 
-### Install `kapture-helper` (root-owned, required for login-screen apply)
+Do **not** run the whole `kapture` command as root. Run `kapture` as your normal user; it elevates only the restricted login helper step via `sudo`.
 
-`kapture-helper` is executed via `sudo` by `kapture` during login-screen apply. Install it as **root-owned** in a trusted location:
+### Alternative: install from source
+
+Requires a Rust toolchain:
 
 ```bash
+cargo build --workspace --release --locked
+sudo install -o root -g root -m 0755 target/release/kapture /usr/local/bin/kapture
 sudo install -o root -g root -m 0755 target/release/kapture-helper /usr/local/bin/kapture-helper
 ```
 
-Why root-owned:
-- `sudo` will run this binary with elevated privileges.
-- A user-writable helper in `PATH` would be unsafe to run via `sudo`.
-
-Do **not** run the whole `kapture` command as root. Run `kapture` as your normal user; it elevates only the restricted login helper step.
+Both binaries go to `/usr/local/bin`. `kapture-helper` must be **root-owned**: `sudo` runs it with elevated privileges, and a user-writable helper in `PATH` would be unsafe to run via `sudo`. (`cargo install --path crates/cli` installs only the main binary to `~/.cargo/bin`; install the helper root-owned as above as well.)
 
 ## Shell completions
 
-Generate a script and source/install it for your shell:
+The installer already installs bash and fish completions. To regenerate them manually (or for zsh):
 
 ```bash
 kapture completions bash > ~/.local/share/bash-completion/completions/kapture
-kapture completions zsh  > "${fpath[1]}/_kapture"
 kapture completions fish > ~/.config/fish/completions/kapture.fish
+kapture completions zsh  > "${fpath[1]}/_kapture"
 ```
 
 ## Login helper (sudo)
@@ -104,15 +108,19 @@ For real use, install `kapture-helper` in a root-owned location (do not leave a 
 
 ## Uninstall
 
-Remove binaries (depending on how you installed):
+Remove the binaries and installed docs (adjust if you installed with Cargo instead):
 
 ```bash
-# If installed with Cargo
-cargo uninstall kapture
+sudo rm -f /usr/local/bin/kapture /usr/local/bin/kapture-helper
+sudo rm -rf /usr/local/share/doc/kapture
+cargo uninstall kapture  # only if installed via cargo
+```
 
-# If installed to /usr/local/bin
-sudo rm -f /usr/local/bin/kapture
-sudo rm -f /usr/local/bin/kapture-helper
+Remove the completions the installer added (paths may follow `XDG_DATA_HOME`/`XDG_CONFIG_HOME` if set):
+
+```bash
+rm -f ~/.local/share/bash-completion/completions/kapture
+rm -f ~/.config/fish/completions/kapture.fish
 ```
 
 Verify they are no longer on `PATH`:
