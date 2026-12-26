@@ -64,6 +64,12 @@ enum Command {
     Check { name: String },
     /// Reset to KDE defaults for all categories.
     Reset,
+    /// Show the apply overlay for a duration (debug).
+    ShowLoader {
+        /// Duration in seconds (max 10)
+        #[arg(long)]
+        duration: f64,
+    },
     /// Generate shell completion script.
     Completions {
         /// Shell to generate completions for
@@ -113,6 +119,7 @@ fn main() -> ExitCode {
         Command::Diff { name, other } => run_diff(&name, other.as_deref()),
         Command::Check { name } => run_check(&name),
         Command::Reset => run_reset(),
+        Command::ShowLoader { duration } => run_show_loader(duration),
         Command::Completions { shell } => {
             run_completions(shell);
             Ok(())
@@ -131,6 +138,32 @@ fn main() -> ExitCode {
 fn run_doctor() {
     let report = doctor::run_doctor();
     print_report(&report);
+}
+
+fn run_show_loader(duration: f64) -> Result<(), kapture_core::error::CoreError> {
+    if !duration.is_finite() || duration <= 0.0 {
+        return Err(kapture_core::error::CoreError::Message(
+            "Duration must be a positive number of seconds (example: --duration 5)".to_owned(),
+        ));
+    }
+    let duration = duration.min(10.0);
+    println!("{} Starting overlay...", ui::info_prefix());
+    let handle = kapture_overlay::OverlayHandle::start().map_err(|e| {
+        kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
+    })?;
+    println!(
+        "{} Showing overlay for {duration:.2}s (max 10s)...",
+        ui::info_prefix()
+    );
+    handle.show().map_err(|e| {
+        kapture_core::error::CoreError::Message(format!("overlay show failed: {e}"))
+    })?;
+    std::thread::sleep(std::time::Duration::from_secs_f64(duration));
+    println!("{} Hiding overlay...", ui::info_prefix());
+    handle.hide();
+    drop(handle);
+    println!("{} Overlay finished.", ui::green("✓"));
+    Ok(())
 }
 
 fn run_completions(shell: Shell) {

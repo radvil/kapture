@@ -455,6 +455,10 @@ fn run(rx: mpsc::Receiver<Cmd>, ready_tx: mpsc::Sender<Result<(), String>>) -> R
     event_queue
         .roundtrip(&mut app)
         .map_err(|e| format!("wayland roundtrip failed: {e}"))?;
+    eprintln!(
+        "[kapture-overlay] connected; outputs={}",
+        app.output_state.outputs().count()
+    );
 
     // Signal readiness (connection + globals ok). Actual show happens on command.
     ready_tx
@@ -468,13 +472,38 @@ fn run(rx: mpsc::Receiver<Cmd>, ready_tx: mpsc::Sender<Result<(), String>>) -> R
             match cmd {
                 Cmd::Show(ack) => {
                     app.visible = true;
+                    eprintln!(
+                        "[kapture-overlay] show: outputs={}",
+                        app.output_state.outputs().count()
+                    );
                     app.ensure_surfaces(&qh);
+                    eprintln!("[kapture-overlay] show: surfaces={}", app.surfaces.len());
                     // Commit surfaces; they'll draw on configure.
-                    // Force a roundtrip so configure/draw happens before we ack.
-                    let _ = event_queue.roundtrip(&mut app);
+                    let rt = event_queue.roundtrip(&mut app);
+                    eprintln!(
+                        "[kapture-overlay] show: roundtrip={}",
+                        match &rt {
+                            Ok(_) => "ok".to_owned(),
+                            Err(e) => format!("err:{e}"),
+                        }
+                    );
                     app.draw(&qh);
                     let _ = event_queue.flush();
-                    let _ = ack.send(Ok(()));
+                    let configured = app.surfaces.iter().filter(|(_, s)| s.configured).count();
+                    eprintln!(
+                        "[kapture-overlay] show: configured={configured}/{}",
+                        app.surfaces.len()
+                    );
+                    if app.surfaces.is_empty() {
+                        let _ = ack.send(Err("no Wayland outputs found for overlay".to_owned()));
+                    } else if !app.surfaces.iter().any(|(_, s)| s.configured) {
+                        let _ = ack.send(Err(
+                            "overlay surfaces were created but not configured by compositor"
+                                .to_owned(),
+                        ));
+                    } else {
+                        let _ = ack.send(Ok(()));
+                    }
                 }
                 Cmd::Hide => {
                     app.hide_surfaces();
@@ -492,31 +521,14 @@ fn run(rx: mpsc::Receiver<Cmd>, ready_tx: mpsc::Sender<Result<(), String>>) -> R
         event_queue
             .dispatch_pending(&mut app)
             .map_err(|e| format!("wayland dispatch failed: {e}"))?;
-        // Flush outgoing requests.
         let _ = event_queue.flush();
 
-        // Wait for wayland events or timeout to poll commands.
-        // Use blocking dispatch with a short timeout by reading from the wayland fd via poll is complex;
-        // instead use dispatch with timeout-like approach: roundtrip is too heavy. We can use
-        // event_queue.blocking_dispatch(&mut app) in a way that doesn't starve commands.
-        // For milestone 1 simplicity, do a small sleep-based poll.
-        // (Frame callbacks not needed for static solid overlay.)
+        // Avoid blocking reads: roundtrip() is used during explicit show/hide handling.
+        // For the static milestone-1 overlay, a short poll loop is sufficient.
         if let Some(guard) = event_queue.prepare_read() {
-            // Don't block forever; poll with timeout by dropping guard and sleeping.
-            // Simpler: use a raw poll via nix is not available. So just drop guard and sleep.
             drop(guard);
         }
         thread::sleep(Duration::from_millis(16));
-        // Read any wayland messages that arrived.
-        if let Some(guard) = event_queue.prepare_read() {
-            match guard.read() {
-                Ok(_) => {}
-                Err(_) => {
-                    // Protocol error or connection lost.
-                    break;
-                }
-            }
-        }
         let _ = event_queue.dispatch_pending(&mut app);
     }
 
