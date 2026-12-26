@@ -102,6 +102,32 @@ The helper accepts only allowlisted login config paths and JSON payload fields (
 
 For real use, install `kapture-helper` in a root-owned location (do not leave a user-writable helper on `PATH` for privileged use).
 
+## Uninstall
+
+Remove binaries (depending on how you installed):
+
+```bash
+# If installed with Cargo
+cargo uninstall kapture
+
+# If installed to /usr/local/bin
+sudo rm -f /usr/local/bin/kapture
+sudo rm -f /usr/local/bin/kapture-helper
+```
+
+Verify they are no longer on `PATH`:
+
+```bash
+which kapture
+which kapture-helper
+```
+
+Optional: remove Kapture config/data/state:
+
+```bash
+rm -rf ~/.config/kapture ~/.local/share/kapture ~/.local/state/kapture
+```
+
 ## Data locations
 
 - Config: `~/.config/kapture/config.json`
