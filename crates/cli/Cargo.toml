@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+clap_complete.workspace = true
 inquire.workspace = true
 kapture-core = { path = "../core" }
 serde_json.workspace = true

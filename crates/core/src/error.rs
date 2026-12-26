@@ -9,29 +9,29 @@ pub enum CoreError {
         source: std::io::Error,
     },
 
-    #[error("JSON error at {path}: {source}")]
+    #[error("failed to parse JSON at {path}: {source}. Check that the file is valid JSON and not partially written.")]
     Json {
         path: PathBuf,
         #[source]
         source: serde_json::Error,
     },
 
-    #[error("invalid snapshot name '{name}': use lowercase letters, digits, '-' or '_'")]
+    #[error("invalid snapshot name '{name}': use lowercase letters, digits, '-' or '_' (example: my-setup_1)")]
     InvalidName { name: String },
 
-    #[error("snapshot not found: {name}")]
+    #[error("snapshot not found: '{name}'. Run `kapture list` to see available snapshots.")]
     SnapshotNotFound { name: String },
 
-    #[error("snapshot already exists: {name}")]
+    #[error("snapshot already exists: '{name}'. Choose a different name, or use `kapture update {name}` / remove it first.")]
     SnapshotExists { name: String },
 
-    #[error("snapshot limit reached ({limit}); no unpinned snapshot can be removed automatically")]
+    #[error("snapshot limit reached ({limit}); no unpinned snapshot can be removed automatically. Remove/unpin a snapshot or increase maxSnapshots in config.")]
     SnapshotLimitReached { limit: u32 },
 
-    #[error("operation lock is already held: {path}")]
+    #[error("operation lock is already held: {path}. Another kapture process may be running; if not, remove the stale lock file.")]
     Locked { path: PathBuf },
 
-    #[error("cannot delete source snapshot '{name}' to make room (limit {limit}); choose another unpinned snapshot or cancel")]
+    #[error("cannot delete source snapshot '{name}' to make room (limit {limit}) because it is the snapshot being applied. Skip saving or cancel.")]
     CannotDeleteSource { name: String, limit: u32 },
 }
 

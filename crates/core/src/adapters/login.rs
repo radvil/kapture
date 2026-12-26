@@ -129,7 +129,7 @@ impl Adapter for LoginScreenAdapter {
             Ok(child) => child,
             Err(err) => {
                 return Ok(Outcome::failed(format!(
-                    "could not run sudo kapture-helper (login screen not applied): {err}"
+                    "could not run `sudo kapture-helper login-apply` (login screen not applied): {err}. Ensure sudo and kapture-helper are installed."
                 )))
             }
         };
@@ -149,20 +149,23 @@ impl Adapter for LoginScreenAdapter {
 
         if output.status.success() {
             Ok(Outcome::applied(
-                "applied login screen config via restricted helper".to_owned(),
+                "applied login screen config via restricted helper (sudo kapture-helper login-apply)".to_owned(),
             ))
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             let msg = if stderr.is_empty() {
-                format!("sudo/helper refused or failed ({})", output.status)
+                format!(
+                    "sudo/helper refused or failed ({}) while running `sudo kapture-helper login-apply`",
+                    output.status
+                )
             } else {
                 format!(
-                    "sudo/helper refused or failed ({}): {}",
+                    "sudo/helper refused or failed ({}) while running `sudo kapture-helper login-apply`: {}",
                     output.status, stderr
                 )
             };
             Ok(Outcome::failed(format!(
-                "{msg}; other categories were not rolled back"
+                "{msg}. Login screen was not applied; other categories were not rolled back."
             )))
         }
     }

@@ -1,9 +1,11 @@
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use inquire::{Confirm, Select};
 use kapture_core::doctor::{self, CheckStatus, DoctorReport};
 use kapture_core::ops::{self, ApplyReport, LimitAction, LimitPrompter, SaveOutcome};
 use kapture_core::progress::{ProgressEvent, ProgressSink};
 use kapture_core::storage::Store;
+use std::io;
 use std::process::ExitCode;
 
 #[derive(Parser, Debug)]
@@ -61,6 +63,11 @@ enum Command {
     Check { name: String },
     /// Reset to KDE defaults for all categories.
     Reset,
+    /// Generate shell completion script.
+    Completions {
+        /// Shell to generate completions for
+        shell: Shell,
+    },
 }
 
 struct CliPrompter;
@@ -115,6 +122,10 @@ fn main() -> ExitCode {
         Command::Diff { name, other } => run_diff(&name, other.as_deref()),
         Command::Check { name } => run_check(&name),
         Command::Reset => run_reset(),
+        Command::Completions { shell } => {
+            run_completions(shell);
+            Ok(())
+        }
     };
 
     match result {
@@ -129,6 +140,11 @@ fn main() -> ExitCode {
 fn run_doctor() {
     let report = doctor::run_doctor();
     print_report(&report);
+}
+
+fn run_completions(shell: Shell) {
+    let mut cmd = Cli::command();
+    clap_complete::generate(shell, &mut cmd, "kapture", &mut io::stdout());
 }
 
 fn print_report(report: &DoctorReport) {
