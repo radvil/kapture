@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "kapture"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "clap",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "kapture-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "directories",
@@ -560,14 +560,14 @@ dependencies = [
 
 [[package]]
 name = "kapture-helper"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "kapture-overlay"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "kapture-core",
  "smithay-client-toolkit",

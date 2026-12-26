@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          cargo_version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [ "$tag_version" != "$cargo_version" ]; then
+            echo "Tag '$GITHUB_REF_NAME' does not match Cargo.toml version '$cargo_version'" >&2
+            exit 1
+          fi
+          echo "VERSION=$tag_version" >> "$GITHUB_ENV"
+
+      - name: Install musl target
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build static musl binaries
+        run: cargo build --workspace --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Package release tarball and checksum
+        run: |
+          staging="kapture-${VERSION}-x86_64-unknown-linux-musl"
+          mkdir -p "$staging"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/kapture "$staging/kapture"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/kapture-helper "$staging/kapture-helper"
+          install -m 0644 LICENSE-MIT LICENSE-APACHE README.md "$staging/"
+          tar -czf "${staging}.tar.gz" "$staging"
+          sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
+          ls -la "${staging}.tar.gz" "${staging}.tar.gz.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz.sha256" \
+            --title "kapture $GITHUB_REF_NAME" \
+            --generate-notes
