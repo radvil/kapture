@@ -166,7 +166,12 @@ fn print_report(report: &DoctorReport) {
     }
 
     println!();
-    println!("Summary: {ok_count} ok, {warning_count} warning(s), {missing_count} missing");
+    println!(
+        "{}",
+        ui::dim(&format!(
+            "Summary: {ok_count} ok, {warning_count} warning(s), {missing_count} missing"
+        ))
+    );
 
     if report.is_ready() {
         println!(
@@ -234,7 +239,10 @@ fn print_save_outcome(outcome: &SaveOutcome) {
         "  Created: {}",
         format_date_short(&outcome.saved.created_at)
     );
-    println!("  Categories: {}", outcome.saved.categories.len());
+    println!(
+        "  {}",
+        ui::dim(&format!("Categories: {}", outcome.saved.categories.len()))
+    );
     if let Some(oldest) = &outcome.removed_oldest {
         println!(
             "  {} Removed oldest unpinned snapshot: {oldest}",
@@ -307,6 +315,13 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
         let created = format_date_short(&s.created_at);
         let updated = format_date_short(&s.updated_at);
         let desc = clamp_desc(s.description.as_deref(), 20);
+        let created_col = ui::dim(&format!("{created:<18}"));
+        let updated_col = ui::dim(&format!("{updated:<18}"));
+        let desc_col = if desc.is_empty() {
+            String::new()
+        } else {
+            ui::dim(&desc)
+        };
 
         // For the blue-chip case, we print the chip and then pad manually.
         if use_chip {
@@ -314,9 +329,11 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
             let visible = s.name.chars().count() + 2;
             let pad = 22usize.saturating_sub(visible);
             let padding = " ".repeat(pad);
-            println!("{name_colored}{padding} {pin_colored} {created:<18} {updated:<18} {desc}");
+            println!(
+                "{name_colored}{padding} {pin_colored} {created_col} {updated_col} {desc_col}"
+            );
         } else {
-            println!("{name_colored} {pin_colored} {created:<18} {updated:<18} {desc}");
+            println!("{name_colored} {pin_colored} {created_col} {updated_col} {desc_col}");
         }
     }
     if let Some(last) = last_applied {
@@ -419,8 +436,17 @@ fn run_update(name: &str) -> Result<(), kapture_core::error::CoreError> {
     let snapshot = ops::update_snapshot(&store, name, &progress)?;
     progress.finish_success("Snapshot updated");
     println!("{} Updated snapshot '{}'.", ui::green("✓"), snapshot.name);
-    println!("  Updated at: {}", format_date_short(&snapshot.updated_at));
-    println!("  Categories: {}", snapshot.categories.len());
+    println!(
+        "  {}",
+        ui::dim(&format!(
+            "Updated at: {}",
+            format_date_short(&snapshot.updated_at)
+        ))
+    );
+    println!(
+        "  {}",
+        ui::dim(&format!("Categories: {}", snapshot.categories.len()))
+    );
     Ok(())
 }
 
@@ -636,7 +662,7 @@ fn print_apply_report(report: &ApplyReport) {
             item.category, status_colored, item.message
         );
         for issue in &item.issues {
-            println!("  issue: {}", issue.message);
+            println!("  {}", ui::dim(&format!("issue: {}", issue.message)));
         }
     }
 
@@ -646,10 +672,15 @@ fn print_apply_report(report: &ApplyReport) {
     );
     let partial = fallback > 0 || failed > 0 || skipped > 0;
     if report.dry_run {
-        println!("Dry run only: no changes applied.");
+        println!("{}", ui::dim("Dry run only: no changes applied."));
     } else {
-        println!("Partial: {}", if partial { "yes" } else { "no" });
-        println!("Last applied state updated.");
+        let partial_text = if partial {
+            ui::yellow("yes")
+        } else {
+            ui::dim("no")
+        };
+        println!("Partial: {partial_text}");
+        println!("{}", ui::dim("Last applied state updated."));
     }
 }
 
