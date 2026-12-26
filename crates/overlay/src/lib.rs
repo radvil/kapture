@@ -284,7 +284,8 @@ fn draw_bar_loader(
 
     let cycle_ms = CYCLE_STEPS * STEP_MS;
     let t = (frame.elapsed.as_millis() as f32) % cycle_ms;
-    let p = t / STEP_MS; // continuous position in steps [0, 38)
+    // Quantize to whole steps for a frame-stepped (discrete) feel.
+    let p = (t / STEP_MS).floor(); // step index [0, 38)
 
     let (big_start, big_len, small_start, small_len, moving_right) = if p < HALF {
         phase_state(p, false)
