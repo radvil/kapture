@@ -54,6 +54,9 @@ enum Command {
         /// Skip categories by id (repeatable, comma-separated)
         #[arg(long = "skip", value_delimiter = ',', action = clap::ArgAction::Append)]
         skip: Vec<String>,
+        /// Skip interactive prompts and proceed
+        #[arg(short = 'y', long = "yes")]
+        yes: bool,
     },
     /// Pin a snapshot.
     Pin { name: String },
@@ -138,7 +141,8 @@ fn main() -> ExitCode {
             dry_run,
             no_overlay,
             skip,
-        } => run_apply(&name, dry_run, no_overlay, &skip),
+            yes,
+        } => run_apply(&name, dry_run, no_overlay, &skip, yes),
         Command::Pin { name } => run_pin(&name, true),
         Command::Unpin { name } => run_pin(&name, false),
         Command::Rename { old, new } => run_rename(&old, &new),
@@ -854,10 +858,11 @@ fn run_apply(
     dry_run: bool,
     no_overlay: bool,
     skip: &[String],
+    yes: bool,
 ) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
 
-    if !dry_run {
+    if !dry_run && !yes {
         let choice = Select::new(
             "Before applying, save current setup?",
             vec!["Skip", "Save current setup"],

@@ -4,13 +4,9 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first
 
 ## Status
 
-- v1 CLI/core/helper milestones (M0-M6) completed and merged to `main`.
-- Apply overlay milestone 1 + milestone 2 (fades) completed and merged.
-- Overlay loader redesign completed (ASCII-sequence ping-pong + frame-stepped variant).
-- Self-update (`kapture upgrade`) merged; next tagged release (v1.1.0) ships it.
-- Apply controls merged (`--no-overlay`, `--skip <category>`).
-- Restart audit completed: only `wallpaper` and `panel-layout` require plasmashell restart; centralized restart kept.
-- No active roadmap tasks.
+- v1.1.0 released (`30ca63d` / `v1.1.0`).
+- Core CLI/apply/overlay milestones completed and merged to `main`.
+- No active implementation task; backlog prioritized below.
 
 ## Decisions (active)
 
@@ -22,6 +18,13 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first
 - Keyboard shortcuts and Kvantum are out of scope.
 - Apply transition overlay is built in Rust (`smithay-client-toolkit` layer-shell + `tiny-skia` CPU render). No Plasma libraries.
 - Screenshot-backed overlay is dropped (fractional-scaling/viewporter limitation); default renderer is solid dark background plus bar/dot loader (Alacritty palette when available, fixed-orange fallback).
+
+## Backlog (priority order)
+
+- [ ] **P1 — Fix loader freeze on show:** investigate/fix overlay loader appearing stuck for a couple seconds during show, then continuing (show/fade-in/first-frame timing).
+- [ ] **P2 — `apply -y`:** add `kapture apply <name> -y/--yes` to skip interactive prompts and default to yes.
+- [ ] **P3 — Loader visual/behavior polish:** set overlay background to `#181818`; halve loader indicator size; halve loader animation speed; add left-end pause before traveling back right (pause = right-travel time + left-travel time).
+- [ ] **P4 — Light mode overlay:** add light-mode loading overlay variant (background `#f1f1f1`) with config/selection mechanism.
 
 ## Completed
 
@@ -36,4 +39,4 @@ Plasma 6.8 on Nobara, Wayland · Rust · CLI first
 ## Notes
 
 - v1 command surface and architecture remain as implemented in `main` (see git history and `docs/testing-guide.md`).
-- `task/restart-audit` doc audit merged; restart-reduction closed as no safe full-layout live reload path.
+- P3 "halve speed" interpreted as slower animation (double step duration) unless clarified otherwise.
