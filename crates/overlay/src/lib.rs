@@ -1018,6 +1018,15 @@ fn run(
     fade_out: Duration,
 ) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("wayland connect failed: {e}"))?;
+    // Keep Wayland reads non-blocking so the animation loop can tick.
+    {
+        use std::os::fd::AsFd as _;
+        let backend = conn.backend();
+        let fd = backend.poll_fd();
+        if let Ok(flags) = rustix::fs::fcntl_getfl(fd.as_fd()) {
+            let _ = rustix::fs::fcntl_setfl(fd.as_fd(), flags | rustix::fs::OFlags::NONBLOCK);
+        }
+    }
     let (globals, mut event_queue) = registry_queue_init::<App>(&conn)
         .map_err(|e| format!("wayland registry init failed: {e}"))?;
     let qh = event_queue.handle();
@@ -1093,7 +1102,8 @@ fn run(
         }
         let _ = event_queue.flush();
 
-        // Read queued Wayland events when available, then sleep to keep animation responsive.
+        // Drain Wayland events without blocking (fd is set O_NONBLOCK) so the
+        // animation keeps ticking.
         if let Some(guard) = event_queue.prepare_read() {
             match guard.read() {
                 Ok(_) => {}

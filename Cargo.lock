@@ -570,6 +570,7 @@ name = "kapture-overlay"
 version = "1.1.0"
 dependencies = [
  "kapture-core",
+ "rustix 0.38.44",
  "smithay-client-toolkit",
  "tiny-skia",
  "wayland-client",
