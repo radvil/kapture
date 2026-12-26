@@ -10,6 +10,7 @@ name = "kapture"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 inquire.workspace = true

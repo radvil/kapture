@@ -226,6 +226,34 @@ fn print_save_outcome(outcome: &SaveOutcome) {
     }
 }
 
+fn format_date_short(value: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(value).map_or_else(
+        |_| {
+            if value.len() > 16 {
+                value.chars().take(16).collect()
+            } else {
+                value.to_owned()
+            }
+        },
+        |dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+fn clamp_desc(value: Option<&str>, max: usize) -> String {
+    let s = value.unwrap_or("");
+    let char_count = s.chars().count();
+    if char_count <= max {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn run_list() -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
     let (snapshots, last_applied) = ops::list_snapshots(&store)?;
@@ -235,25 +263,44 @@ fn run_list() -> Result<(), kapture_core::error::CoreError> {
     }
 
     println!(
-        "{:<20} {:<8} {:<25} {:<25} DESCRIPTION",
+        "{:<22} {:<8} {:<18} {:<18} DESCRIPTION",
         "NAME", "PIN", "CREATED", "UPDATED"
     );
     for s in snapshots {
-        let marker = if last_applied.as_deref() == Some(&s.name) {
-            "*"
+        let is_last = last_applied.as_deref() == Some(s.name.as_str());
+        let name_plain = format!("{:<22}", s.name);
+        let name_colored = if is_last {
+            let name = &s.name;
+            format!("\x1b[44;97m {name} \x1b[0m")
         } else {
-            " "
+            format!("\x1b[34m{name_plain}\x1b[0m")
         };
-        let pin = if s.pinned { "yes" } else { "no" };
-        let desc = s.description.unwrap_or_default();
-        println!(
-            "{}{:<19} {:<8} {:<25} {:<25} {}",
-            marker, s.name, pin, s.created_at, s.updated_at, desc
-        );
+
+        let pin_plain = if s.pinned { "yes" } else { "no" };
+        let pin_colored = if s.pinned {
+            format!("\x1b[32m{pin_plain:<8}\x1b[0m")
+        } else {
+            format!("{pin_plain:<8}")
+        };
+
+        let created = format_date_short(&s.created_at);
+        let updated = format_date_short(&s.updated_at);
+        let desc = clamp_desc(s.description.as_deref(), 20);
+
+        // For the blue-chip case, we print the chip and then pad manually.
+        if is_last {
+            // chip has visible length = name.len() + 2 spaces; pad to 22 visible chars
+            let visible = s.name.chars().count() + 2;
+            let pad = 22usize.saturating_sub(visible);
+            let padding = " ".repeat(pad);
+            println!("{name_colored}{padding} {pin_colored} {created:<18} {updated:<18} {desc}");
+        } else {
+            println!("{name_colored} {pin_colored} {created:<18} {updated:<18} {desc}");
+        }
     }
     if let Some(last) = last_applied {
         println!();
-        println!("* last applied: {last}");
+        println!("\x1b[34m*\x1b[0m last applied: {last}");
     }
     Ok(())
 }

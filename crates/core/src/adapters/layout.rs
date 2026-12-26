@@ -51,6 +51,26 @@ fn has_command(name: &str) -> bool {
     })
 }
 
+fn stop_plasmashell_if_possible() -> bool {
+    if !has_command("systemctl") {
+        return false;
+    }
+    Command::new("systemctl")
+        .args(["--user", "stop", "plasma-plasmashell.service"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn start_plasmashell_if_possible() -> bool {
+    if !has_command("systemctl") {
+        return false;
+    }
+    Command::new("systemctl")
+        .args(["--user", "start", "plasma-plasmashell.service"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Wallpaper adapter: stores appletsrc wallpaper config section best-effort by snapshotting appletsrc.
 /// Note: shares file with panel-layout; panel-layout apply also restores appletsrc.
 #[derive(Debug, Default, Clone, Copy)]
@@ -93,9 +113,22 @@ impl Adapter for WallpaperAdapter {
             ));
         }
         let path = config_home().join("plasma-org.kde.plasma.desktop-appletsrc");
+        let managed = stop_plasmashell_if_possible();
         write_file_atomic(&path, content)?;
+        if managed {
+            let started = start_plasmashell_if_possible();
+            if started {
+                return Ok(Outcome::applied(
+                    "restored appletsrc wallpaper/layout config and restarted plasmashell"
+                        .to_owned(),
+                ));
+            }
+            return Ok(Outcome::failed(
+                "restored appletsrc but failed to restart plasmashell; run `systemctl --user start plasma-plasmashell.service`".to_owned(),
+            ));
+        }
         Ok(Outcome::applied(
-            "restored appletsrc wallpaper/layout config (monitor fallback to existing primary layout on reload; restart plasmashell/re-login may be needed)".to_owned(),
+            "restored appletsrc wallpaper/layout config; restart plasmashell or re-login to fully apply".to_owned(),
         ))
     }
     fn fallback(&self) -> Value {
@@ -145,13 +178,23 @@ impl Adapter for PanelLayoutAdapter {
                 "panel-layout appletsrc is empty; refusing to overwrite".to_owned(),
             ));
         }
-        // Best-effort: restart is not automated here.
+        let managed = stop_plasmashell_if_possible();
         write_file_atomic(
             &config_home().join("plasma-org.kde.plasma.desktop-appletsrc"),
             appletsrc,
         )?;
         write_file_atomic(&config_home().join("plasmashellrc"), plasmashellrc)?;
-        let _ = has_command("plasmashell"); // presence hint only
+        if managed {
+            let started = start_plasmashell_if_possible();
+            if started {
+                return Ok(Outcome::applied(
+                    "restored panel/layout config files and restarted plasmashell (disconnected monitors fall back to primary on reload)".to_owned(),
+                ));
+            }
+            return Ok(Outcome::failed(
+                "restored panel/layout config files but failed to restart plasmashell; run `systemctl --user start plasma-plasmashell.service`".to_owned(),
+            ));
+        }
         Ok(Outcome::applied(
             "restored panel/layout config files; restart plasmashell or re-login to fully apply (disconnected monitors fall back to primary on reload)".to_owned(),
         ))

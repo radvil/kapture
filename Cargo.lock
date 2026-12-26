@@ -392,6 +392,7 @@ dependencies = [
 name = "kapture"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "clap_complete",
  "inquire",

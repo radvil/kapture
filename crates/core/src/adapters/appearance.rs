@@ -51,6 +51,18 @@ fn has_plasma_apply(command: &str) -> bool {
     })
 }
 
+fn find_command(name: &str, extra_paths: &[&str]) -> Option<String> {
+    if has_plasma_apply(name) {
+        return Some(name.to_owned());
+    }
+    for path in extra_paths {
+        if is_executable_file(std::path::Path::new(path)) {
+            return Some((*path).to_owned());
+        }
+    }
+    None
+}
+
 fn is_executable_file(path: &std::path::Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && is_executable_mode(&meta))
 }
@@ -304,12 +316,39 @@ impl Adapter for IconsAdapter {
         let Some(theme) = string_field(saved, "theme") else {
             return Ok(Outcome::failed("missing theme".to_owned()));
         };
-        // There is no plasma-apply-icons; common command is /usr/lib/plasma-changeicons or plasma-changeicons.
-        if has_plasma_apply("plasma-changeicons") {
-            return run_apply_command("plasma-changeicons", &[&theme]);
+        // plasma-changeicons is often installed outside PATH (libexec/lib).
+        if let Some(cmd) = find_command(
+            "plasma-changeicons",
+            &[
+                "/usr/lib/plasma-changeicons",
+                "/usr/libexec/plasma-changeicons",
+                "/usr/lib64/plasma-changeicons",
+                "/usr/lib64/libexec/plasma-changeicons",
+            ],
+        ) {
+            return run_apply_command(&cmd, &[&theme]);
         }
         kwriteconfig("kdeglobals", "Icons", "Theme", &theme)?;
-        Ok(Outcome::applied("wrote icon theme to kdeglobals"))
+        // Best-effort: notify KIconLoader/KDE settings daemon via dbus where available.
+        let _ = Command::new("qdbus6")
+            .args([
+                "org.kde.KIconLoader",
+                "/KIconLoader",
+                "org.kde.KIconLoader.reconfigure",
+            ])
+            .status();
+        let _ = Command::new("dbus-send")
+            .args([
+                "--type=signal",
+                "/KGlobalSettings",
+                "org.kde.KGlobalSettings.notifyChange",
+                "int32:4",
+                "int32:0",
+            ])
+            .status();
+        Ok(Outcome::applied(
+            "wrote icon theme to kdeglobals and sent best-effort reload signals (log out/in may be needed if icons do not refresh)".to_owned(),
+        ))
     }
 
     fn fallback(&self) -> Value {
