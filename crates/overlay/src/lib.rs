@@ -277,12 +277,12 @@ impl App {
             };
 
             // Solid dark overlay (ARGB8888 in native endian; for little-endian this is BGRA bytes).
-            // Use a near-black color: #1a1a1a, fully opaque.
+            // Use a visible dark gray so the cover is obvious during milestone 1 verification.
             let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(canvas, width, height) else {
                 continue;
             };
             // tiny-skia expects premultiplied RGBA.
-            let color = tiny_skia::Color::from_rgba8(26, 26, 26, 255);
+            let color = tiny_skia::Color::from_rgba8(46, 46, 46, 255);
             pixmap.fill(color);
 
             buffer.attach_to(surface.layer.wl_surface()).ok();

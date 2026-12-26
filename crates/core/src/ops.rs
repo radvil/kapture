@@ -283,7 +283,7 @@ fn finish_plasmashell_restart(progress: &dyn ProgressSink) -> Option<String> {
     let started = shell::start_plasmashell();
     if started {
         let ready =
-            shell::wait_for_plasmashell(Duration::from_secs(15), Duration::from_millis(700));
+            shell::wait_for_plasmashell(Duration::from_secs(15), Duration::from_millis(2500));
         if ready {
             return None;
         }
