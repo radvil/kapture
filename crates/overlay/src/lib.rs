@@ -244,28 +244,26 @@ fn draw_bar_loader(
     bar_stops: &[(u8, u8, u8)],
     dot_stops: &[(u8, u8, u8)],
 ) {
-    // 9 slots on one baseline, two layers: small blocks underneath (one
-    // per slot) and a top-layer cluster of CLUSTER_SLOTS wide gradient
-    // bars (with seams) that replaces the smalls at its slots.
+    // 9-slot track, two 5-block groups (big gradient bars + small
+    // trailing blocks) following the hand-made sequence in
+    // docs/animation-sequence.txt. One continuous conveyor: no parked
+    // dwell, no in-place edge pause. Each step is one slot movement.
     //
-    // Seamless cycle, no stationary dwell: travel right (smalls wipe out
-    // behind, left -> right) -> big bars fade out one by one from the
-    // leading (right) edge until none remain -> smalls fade in one by one
-    // (right -> left) -> big bars fade in one by one (leading edge first,
-    // gradient flipped) -> travel left (smalls wipe out right -> left) ->
-    // big bars fade out from the left edge -> smalls fade in (left ->
-    // right) -> big bars fade in (leading edge first) -> repeat.
+    // Cycle (38 steps, mirrored):
+    //   right end: smalls shrink -> bigs grow in from right
+    //   travel left: bigs slide left, smalls fill in behind
+    //   exit left:  bigs slide off the left edge, smalls slide to fill
+    //   left end:   smalls shrink -> bigs grow in from left
+    //   travel right / exit right: mirror
     const SLOTS: usize = 9;
-    const CLUSTER_SLOTS: usize = 5;
-    const MAX_POS: f32 = (SLOTS - CLUSTER_SLOTS) as f32;
-    const TRAVEL_MS: u64 = 480; // 120ms per slot step
-    const BLOCK_FADE_MS: u64 = 140;
-    const BLOCK_STAGGER_MS: u64 = 70;
-    const BIG_PHASE_MS: u64 = BLOCK_STAGGER_MS * (CLUSTER_SLOTS as u64 - 1) + BLOCK_FADE_MS;
-    const SMALL_FADE_MS: u64 = 120;
-    const SMALL_STAGGER_MS: u64 = 50;
-    const SMALL_PHASE_MS: u64 = SMALL_STAGGER_MS * (SLOTS as u64 - 1) + SMALL_FADE_MS;
-    const CYCLE_MS: u64 = 2 * (TRAVEL_MS + BIG_PHASE_MS + SMALL_PHASE_MS + BIG_PHASE_MS);
+    const CLUSTER: usize = 5;
+    const STEP_MS: f32 = 30.0;
+    const SHRINK_STEPS: f32 = 5.0;
+    const GROW_STEPS: f32 = 5.0;
+    const TRAVEL_STEPS: f32 = 4.0;
+    const EXIT_STEPS: f32 = 5.0;
+    const HALF: f32 = SHRINK_STEPS + GROW_STEPS + TRAVEL_STEPS + EXIT_STEPS; // 19
+    const CYCLE_STEPS: f32 = HALF * 2.0; // 38
 
     let Some(mut pixmap) =
         tiny_skia::PixmapMut::from_bytes(frame.pixels, frame.width, frame.height)
@@ -284,115 +282,14 @@ fn draw_bar_loader(
     let cy = frame.height as f32 / 2.0;
     let bar_y = cy - block_h / 2.0;
 
-    let t = (frame.elapsed.as_millis() as u64) % CYCLE_MS;
-    // Segment boundaries.
-    let t_fade_out_r = TRAVEL_MS;
-    let t_smalls_in_l = t_fade_out_r + BIG_PHASE_MS;
-    let t_bigs_in_l = t_smalls_in_l + SMALL_PHASE_MS;
-    let t_travel_l = t_bigs_in_l + BIG_PHASE_MS;
-    let t_fade_out_l = t_travel_l + TRAVEL_MS;
-    let t_smalls_in_r = t_fade_out_l + BIG_PHASE_MS;
-    let t_bigs_in_r = t_smalls_in_r + SMALL_PHASE_MS;
+    let cycle_ms = CYCLE_STEPS * STEP_MS;
+    let t = (frame.elapsed.as_millis() as f32) % cycle_ms;
+    let p = t / STEP_MS; // continuous position in steps [0, 38)
 
-    // `moving_right` drives the gradient orientation: it flips at the
-    // rebuild segments so the brightest edge leads the *upcoming* travel.
-    let (pos, moving_right) = if t < TRAVEL_MS {
-        (smoothstep(t as f32 / TRAVEL_MS as f32) * MAX_POS, true)
-    } else if t < t_smalls_in_l {
-        (MAX_POS, true) // big blocks fading out at the right end
-    } else if t < t_travel_l {
-        (MAX_POS, false) // smalls/big fading in for the leftward leg
-    } else if t < t_fade_out_l {
-        let lt = (t - t_travel_l) as f32 / TRAVEL_MS as f32;
-        (MAX_POS * (1.0 - smoothstep(lt)), false)
-    } else if t < t_bigs_in_r {
-        (0.0, false) // big blocks fading out / smalls fading in at the left
+    let (big_start, big_len, small_start, small_len, moving_right) = if p < HALF {
+        phase_state(p, false)
     } else {
-        (0.0, true) // big blocks fading in for the rightward leg
-    };
-
-    let seq_alpha = |local: u64, order: usize| -> f32 {
-        let start = order as u64 * BLOCK_STAGGER_MS;
-        if local < start {
-            0.0
-        } else {
-            smoothstep(((local - start) as f32 / BLOCK_FADE_MS as f32).min(1.0))
-        }
-    };
-    let small_seq_alpha = |local: u64, order: usize| -> f32 {
-        let start = order as u64 * SMALL_STAGGER_MS;
-        if local < start {
-            0.0
-        } else {
-            smoothstep(((local - start) as f32 / SMALL_FADE_MS as f32).min(1.0))
-        }
-    };
-
-    // Per-big-block alpha (local index j, 0 = leftmost in the cluster).
-    let big_alpha = |j: usize| -> f32 {
-        if t < TRAVEL_MS || (t >= t_travel_l && t < t_fade_out_l) {
-            1.0
-        } else if t < t_smalls_in_l {
-            // Fade out from the right edge: j = CLUSTER_SLOTS-1 first.
-            1.0 - seq_alpha(t - t_fade_out_r, CLUSTER_SLOTS - 1 - j)
-        } else if t < t_bigs_in_l {
-            0.0 // smalls are fading in; no big blocks yet
-        } else if t < t_travel_l {
-            // Fade in leading edge first for leftward travel: j = 0 first.
-            seq_alpha(t - t_bigs_in_l, j)
-        } else if t < t_smalls_in_r {
-            // Fade out from the left edge: j = 0 first.
-            1.0 - seq_alpha(t - t_fade_out_l, j)
-        } else if t < t_travel_l || t >= t_bigs_in_r {
-            if t >= t_bigs_in_r {
-                // Fade in leading edge first for rightward travel.
-                seq_alpha(t - t_bigs_in_r, CLUSTER_SLOTS - 1 - j)
-            } else {
-                1.0
-            }
-        } else {
-            0.0 // smalls fading in before the rightward rebuild
-        }
-    };
-
-    // Per-small-block alpha (slot i, 0 = leftmost).
-    let small_alpha = |i: usize| -> f32 {
-        let center = i as f32 + 0.5;
-        if t < TRAVEL_MS {
-            if center < pos {
-                1.0 - smoothstep((pos - center) / 0.5)
-            } else {
-                1.0
-            }
-        } else if t < t_bigs_in_l {
-            if t < t_smalls_in_l {
-                0.0 // parked/fading-out at the right: smalls all wiped
-            } else {
-                // Fade in right -> left ahead of the leftward rebuild.
-                small_seq_alpha(t - t_smalls_in_l, SLOTS - 1 - i)
-            }
-        } else if t < t_fade_out_l {
-            if t < t_travel_l {
-                1.0 // bigs fading in over the restored small layer
-            } else {
-                // Travelling left: wipe out behind the trailing (right) edge.
-                let trailing = pos + CLUSTER_SLOTS as f32;
-                if center > trailing {
-                    1.0 - smoothstep((center - trailing) / 0.5)
-                } else {
-                    1.0
-                }
-            }
-        } else if t < t_bigs_in_r {
-            if t < t_smalls_in_r {
-                0.0 // parked/fading-out at the left: smalls all wiped
-            } else {
-                // Fade in left -> right ahead of the rightward rebuild.
-                small_seq_alpha(t - t_smalls_in_r, i)
-            }
-        } else {
-            1.0 // bigs fading in over the restored small layer
-        }
+        phase_state(p - HALF, true)
     };
 
     let mut paint = tiny_skia::Paint {
@@ -400,52 +297,50 @@ fn draw_bar_loader(
         ..tiny_skia::Paint::default()
     };
 
-    // Soft glow behind the leading big block (scaled by its fade alpha).
-    let lead_local = if moving_right {
-        CLUSTER_SLOTS as f32 - 1.0
-    } else {
-        0.0
-    };
-    let lead_j = if moving_right { CLUSTER_SLOTS - 1 } else { 0 };
-    let lead_alpha = big_alpha(lead_j);
-    if lead_alpha > 0.0 {
-        let lead_center_x = start_x + (pos + lead_local + 0.5) * pitch;
-        let glow_pad = block_h * 0.35;
-        let glow_color = bar_stops.first().copied().unwrap_or((255, 140, 90));
-        if let Some(color) = tiny_skia::Color::from_rgba(
-            f32::from(glow_color.0) / 255.0,
-            f32::from(glow_color.1) / 255.0,
-            f32::from(glow_color.2) / 255.0,
-            0.14 * lead_alpha,
-        ) {
-            let mut glow_paint = tiny_skia::Paint {
-                anti_alias: true,
-                ..tiny_skia::Paint::default()
-            };
-            glow_paint.set_color(color);
-            if let Some(rect) = tiny_skia::Rect::from_xywh(
-                lead_center_x - pitch / 2.0 - glow_pad,
-                bar_y - glow_pad,
-                pitch + glow_pad * 2.0,
-                block_h + glow_pad * 2.0,
+    // Soft glow behind the leading big block.
+    let big_alpha_at = |i: usize| -> f32 { slot_alpha(i as f32, big_start, big_len) };
+    let lead_idx = leading_index(big_start, big_len, moving_right);
+    if let Some(li) = lead_idx {
+        let a = big_alpha_at(li);
+        if a > 0.0 {
+            let lead_center_x = start_x + (li as f32 + 0.5) * pitch;
+            let glow_pad = block_h * 0.35;
+            let glow_color = bar_stops.first().copied().unwrap_or((255, 140, 90));
+            if let Some(color) = tiny_skia::Color::from_rgba(
+                f32::from(glow_color.0) / 255.0,
+                f32::from(glow_color.1) / 255.0,
+                f32::from(glow_color.2) / 255.0,
+                0.14 * a,
             ) {
-                pixmap.fill_rect(rect, &glow_paint, tiny_skia::Transform::identity(), None);
+                let mut glow_paint = tiny_skia::Paint {
+                    anti_alias: true,
+                    ..tiny_skia::Paint::default()
+                };
+                glow_paint.set_color(color);
+                if let Some(rect) = tiny_skia::Rect::from_xywh(
+                    lead_center_x - pitch / 2.0 - glow_pad,
+                    bar_y - glow_pad,
+                    pitch + glow_pad * 2.0,
+                    block_h + glow_pad * 2.0,
+                ) {
+                    pixmap.fill_rect(rect, &glow_paint, tiny_skia::Transform::identity(), None);
+                }
             }
         }
     }
 
-    // Bottom layer: small blocks (drawn first; big blocks fade in over them).
-    let rest_color = dot_stops.last().copied().unwrap_or((70, 40, 32));
+    // Bottom layer: small blocks.
+    let rest_color = dot_stops.last().copied().unwrap_or((100, 74, 76));
     for i in 0..SLOTS {
-        let alpha = small_alpha(i);
-        if alpha <= 0.0 {
+        let a = slot_alpha(i as f32, small_start, small_len);
+        if a <= 0.0 {
             continue;
         }
         if let Some(color) = tiny_skia::Color::from_rgba(
             f32::from(rest_color.0) / 255.0,
             f32::from(rest_color.1) / 255.0,
             f32::from(rest_color.2) / 255.0,
-            alpha,
+            a,
         ) {
             paint.set_color(color);
             let x = start_x + i as f32 * pitch + (pitch - small) / 2.0;
@@ -461,29 +356,28 @@ fn draw_bar_loader(
         }
     }
 
-    // Top layer: the big-bar cluster. Gradient distance is measured from
-    // the leading edge, so it flips automatically on reversal.
-    for j in 0..CLUSTER_SLOTS {
-        let alpha = big_alpha(j);
-        if alpha <= 0.0 {
+    // Top layer: big gradient cluster.
+    for i in 0..SLOTS {
+        let a = slot_alpha(i as f32, big_start, big_len);
+        if a <= 0.0 {
             continue;
         }
-        let center = pos + j as f32 + 0.5;
+        let center = i as f32 + 0.5;
         let dist = if moving_right {
-            (pos + CLUSTER_SLOTS as f32) - center
+            (big_start + CLUSTER as f32) - center
         } else {
-            center - pos
+            center - big_start
         };
         let (r, g, b) = lerp_color(bar_stops, dist.max(0.0));
         if let Some(color) = tiny_skia::Color::from_rgba(
             f32::from(r) / 255.0,
             f32::from(g) / 255.0,
             f32::from(b) / 255.0,
-            alpha,
+            a,
         ) {
             paint.set_color(color);
-            let x0 = (start_x + (pos + j as f32) * pitch + seam / 2.0).round();
-            let x1 = (start_x + (pos + j as f32 + 1.0) * pitch - seam / 2.0).round();
+            let x0 = (start_x + i as f32 * pitch + seam / 2.0).round();
+            let x1 = (start_x + (i as f32 + 1.0) * pitch - seam / 2.0).round();
             if let Some(rect) =
                 tiny_skia::Rect::from_xywh(x0, bar_y.round(), (x1 - x0).max(1.0), block_h.round())
             {
@@ -491,6 +385,89 @@ fn draw_bar_loader(
             }
         }
     }
+}
+
+/// Compute (`big_start`, `big_len`, `small_start`, `small_len`, `moving_right`)
+/// for one half-cycle. `rightward` selects the mirror half.
+fn phase_state(p: f32, rightward: bool) -> (f32, f32, f32, f32, bool) {
+    const SLOTS: f32 = 9.0;
+    const CLUSTER: f32 = 5.0;
+    const SHRINK: f32 = 5.0;
+    const GROW: f32 = 5.0;
+    const TRAVEL: f32 = 4.0;
+    const EXIT: f32 = 5.0;
+
+    let (bs, bl, ss, sl, moving_right) = if p < SHRINK {
+        // Smalls at right end shrink from their left side: (4,5)->(9,0)
+        let k = p / SHRINK;
+        let start = 4.0 + 5.0 * k;
+        let len = 5.0 * (1.0 - k);
+        (-1.0, 0.0, start, len, false)
+    } else if p < SHRINK + GROW {
+        // Bigs grow in from right edge (slot 8 first), will travel left.
+        let k = (p - SHRINK) / GROW;
+        let len = 5.0 * k;
+        let start = SLOTS - len;
+        (start, len, -1.0, 0.0, false)
+    } else if p < SHRINK + GROW + TRAVEL {
+        // Travel left: bigs slide left by 4 slots, smalls fill behind.
+        let k = (p - SHRINK - GROW) / TRAVEL;
+        let big_start = 4.0 - 4.0 * k;
+        let small_start = big_start + CLUSTER;
+        let small_len = (SLOTS - small_start).clamp(0.0, CLUSTER);
+        (big_start, CLUSTER, small_start, small_len, false)
+    } else {
+        // Exit left: whole formation keeps sliding left.
+        // k=0: bigs 0..5, smalls 5..9 (len 4)
+        // k=1: bigs -5..0, smalls 0..5 (len 5)
+        let k = (p - SHRINK - GROW - TRAVEL) / EXIT;
+        let big_start = -5.0 * k;
+        let small_start = 5.0 - 5.0 * k;
+        let small_len = if k < 0.2 { 4.0 + 5.0 * k } else { 5.0 };
+        let small_len = small_len.min(SLOTS - small_start).max(0.0);
+        (big_start, CLUSTER, small_start, small_len, false)
+    };
+
+    if !rightward {
+        return (bs, bl, ss, sl, moving_right);
+    }
+
+    // Mirror horizontally: slot i -> (SLOTS-1 - i).
+    let mirror = |start: f32, len: f32| -> (f32, f32) { (SLOTS - start - len, len) };
+    let (bs2, bl2) = mirror(bs, bl);
+    let (ss2, sl2) = mirror(ss, sl);
+    (bs2, bl2, ss2, sl2, true)
+}
+
+/// Alpha for a slot index against a continuous range [start, start+len).
+fn slot_alpha(slot: f32, start: f32, len: f32) -> f32 {
+    if len <= 0.0 {
+        return 0.0;
+    }
+    let end = start + len;
+    let left = (slot + 1.0 - start).clamp(0.0, 1.0);
+    let right = (end - slot).clamp(0.0, 1.0);
+    (left * right).clamp(0.0, 1.0)
+}
+
+fn leading_index(start: f32, len: f32, moving_right: bool) -> Option<usize> {
+    if len <= 0.0 {
+        return None;
+    }
+    let s = start.floor();
+    let e = (start + len - 0.001).floor();
+    let visible_start = s.clamp(0.0, 8.0);
+    let visible_end = e.clamp(0.0, 8.0);
+    if visible_start > visible_end {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let idx = if moving_right {
+        visible_end as usize
+    } else {
+        visible_start as usize
+    };
+    Some(idx)
 }
 
 #[allow(
