@@ -23,9 +23,145 @@ use wayland_client::{
     Connection, QueueHandle,
 };
 
-#[derive(Debug)]
+#[derive(Clone)]
+pub struct Screenshot {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn capture_screenshot() -> Result<Screenshot, String> {
+    let tmp = tempfile::Builder::new()
+        .prefix("kapture-overlay-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|e| format!("temp file failed: {e}"))?;
+    let path = tmp.path().to_path_buf();
+    let status = std::process::Command::new("spectacle")
+        .args(["-a", "-b", "-n", "-o"])
+        .arg(&path)
+        .status()
+        .map_err(|e| format!("failed to run spectacle: {e}"))?;
+    if !status.success() {
+        return Err(format!("spectacle exited with {status}"));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("failed to read screenshot: {e}"))?;
+    // temp file is removed on drop
+    drop(tmp);
+    let img =
+        image::load_from_memory(&bytes).map_err(|e| format!("failed to decode screenshot: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(Screenshot {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
+}
+
+fn parse_busctl_string(output: &[u8]) -> Option<String> {
+    let s = String::from_utf8_lossy(output).trim().to_owned();
+    // busctl --user call ... returns: s "DP-1"
+    if let Some(start) = s.find('"') {
+        let rest = &s[start + 1..];
+        if let Some(end) = rest.rfind('"') {
+            let v = rest[..end].to_owned();
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn parse_gdbus_string(output: &[u8]) -> Option<String> {
+    let s = String::from_utf8_lossy(output).trim().to_owned();
+    // gdbus returns: ('DP-1',)
+    let inner = s.trim_start_matches('(').trim_end_matches(')');
+    let inner = inner.trim().trim_end_matches(',');
+    let inner = inner.trim();
+    let inner = inner
+        .strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .or_else(|| inner.strip_prefix('"').and_then(|v| v.strip_suffix('"')))?;
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_owned())
+    }
+}
+
+pub fn active_output_name() -> Option<String> {
+    let try_cmd = |program: &str, args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    };
+
+    try_cmd(
+        "qdbus",
+        &["org.kde.KWin", "/KWin", "org.kde.KWin.activeOutputName"],
+    )
+    .or_else(|| {
+        try_cmd(
+            "qdbus6",
+            &["org.kde.KWin", "/KWin", "org.kde.KWin.activeOutputName"],
+        )
+    })
+    .or_else(|| {
+        let out = std::process::Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.kde.KWin",
+                "/KWin",
+                "org.kde.KWin",
+                "activeOutputName",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_busctl_string(&out.stdout)
+    })
+    .or_else(|| {
+        let out = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.kde.KWin",
+                "--object-path",
+                "/KWin",
+                "--method",
+                "org.kde.KWin.activeOutputName",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_gdbus_string(&out.stdout)
+    })
+}
+
 enum Cmd {
-    Show(mpsc::Sender<Result<(), String>>),
+    Show {
+        ack: mpsc::Sender<Result<(), String>>,
+        screenshot: Option<Screenshot>,
+        active_output: Option<String>,
+    },
     Hide,
     Quit,
 }
@@ -65,10 +201,18 @@ impl OverlayHandle {
         }
     }
 
-    pub fn show(&self) -> Result<(), String> {
+    pub fn show(
+        &self,
+        screenshot: Option<Screenshot>,
+        active_output: Option<String>,
+    ) -> Result<(), String> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx
-            .send(Cmd::Show(ack_tx))
+            .send(Cmd::Show {
+                ack: ack_tx,
+                screenshot,
+                active_output,
+            })
             .map_err(|_| "overlay thread is not running".to_owned())?;
         match ack_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(r) => r,
@@ -114,8 +258,23 @@ impl Default for OverlayShellHook {
 
 impl ShellRestartHook for OverlayShellHook {
     fn begin(&self, progress: &dyn ProgressSink) -> bool {
+        let screenshot = match capture_screenshot() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                progress.on_progress(ProgressEvent::Warning(format!(
+                    "overlay screenshot unavailable, using solid fallback: {e}"
+                )));
+                None
+            }
+        };
+        let active = active_output_name();
+        if let Some(name) = &active {
+            progress.on_progress(ProgressEvent::Info(format!(
+                "overlay active output: {name}"
+            )));
+        }
         match OverlayHandle::start() {
-            Ok(handle) => match handle.show() {
+            Ok(handle) => match handle.show(screenshot, active) {
                 Ok(()) => {
                     if let Ok(mut guard) = self.handle.lock() {
                         *guard = Some(handle);
@@ -176,7 +335,8 @@ struct App {
     surfaces: Vec<(wl_output::WlOutput, SurfaceState)>,
     exit: bool,
     visible: bool,
-    ready_sent: bool,
+    screenshot: Option<Screenshot>,
+    active_output: Option<String>,
 }
 
 impl App {
@@ -196,7 +356,8 @@ impl App {
             surfaces: Vec::new(),
             exit: false,
             visible: false,
-            ready_sent: false,
+            screenshot: None,
+            active_output: None,
         }
     }
 
@@ -236,11 +397,60 @@ impl App {
             .retain(|(o, _)| self.output_state.outputs().any(|out| &out == o));
     }
 
+    #[allow(clippy::cast_possible_truncation)]
+    fn blit_screenshot(
+        pixmap: &mut tiny_skia::PixmapMut<'_>,
+        shot: &Screenshot,
+        src_x: i32,
+        src_y: i32,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let shot_w = i64::from(shot.width);
+        let shot_h = i64::from(shot.height);
+        let sx = i64::from(src_x);
+        let sy = i64::from(src_y);
+        let w = i64::from(width);
+        let h = i64::from(height);
+        if sx < 0 || sy < 0 || sx + w > shot_w || sy + h > shot_h {
+            eprintln!(
+            "[kapture-overlay] screenshot crop out of bounds: src=({src_x},{src_y}) size={width}x{height} shot={}x{}",
+            shot.width, shot.height
+        );
+            return false;
+        }
+        let dst = pixmap.data_mut();
+        let src = &shot.rgba;
+        for row in 0..height {
+            let src_row = usize::try_from(sy).unwrap_or(0) + row as usize;
+            let src_col = usize::try_from(sx).unwrap_or(0);
+            let src_off = (src_row * shot.width as usize + src_col) * 4;
+            let dst_off = (row as usize * width as usize) * 4;
+            let row_bytes = width as usize * 4;
+            let Some(src_slice) = src.get(src_off..src_off + row_bytes) else {
+                return false;
+            };
+            let Some(dst_slice) = dst.get_mut(dst_off..dst_off + row_bytes) else {
+                return false;
+            };
+            let (src_chunks, _) = src_slice.as_chunks::<4>();
+            let (dst_chunks, _) = dst_slice.as_chunks_mut::<4>();
+            for (s, d) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                let a = u16::from(s[3]);
+                d[0] = ((u16::from(s[0]) * a + 127) / 255) as u8;
+                d[1] = ((u16::from(s[1]) * a + 127) / 255) as u8;
+                d[2] = ((u16::from(s[2]) * a + 127) / 255) as u8;
+                d[3] = s[3];
+            }
+        }
+        true
+    }
+
     fn draw(&mut self, _qh: &QueueHandle<Self>) {
         if !self.visible {
             return;
         }
-        for (_, surface) in &mut self.surfaces {
+        for (output, surface) in &mut self.surfaces {
             if !surface.configured || surface.width == 0 || surface.height == 0 {
                 continue;
             }
@@ -276,14 +486,50 @@ impl App {
                 continue;
             };
 
-            // Solid dark overlay (ARGB8888 in native endian; for little-endian this is BGRA bytes).
-            // Use a visible dark gray so the cover is obvious during milestone 1 verification.
             let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(canvas, width, height) else {
                 continue;
             };
-            // tiny-skia expects premultiplied RGBA.
-            let color = tiny_skia::Color::from_rgba8(46, 46, 46, 255);
-            pixmap.fill(color);
+
+            let mut used_screenshot = false;
+            if let (Some(shot), Some(active)) = (&self.screenshot, &self.active_output) {
+                if let Some(info) = self.output_state.info(output) {
+                    let name_match = info.name.as_deref() == Some(active.as_str());
+                    if name_match {
+                        if let (Some((lx, ly)), Some((lw, lh))) =
+                            (info.logical_position, info.logical_size)
+                        {
+                            let scale = info.scale_factor.max(1);
+                            let px = lx.saturating_mul(scale);
+                            let py = ly.saturating_mul(scale);
+                            let pw = lw.saturating_mul(scale);
+                            let ph = lh.saturating_mul(scale);
+                            let transform_ok =
+                                matches!(info.transform, wl_output::Transform::Normal);
+                            if transform_ok && pw == width_i32 && ph == height_i32 {
+                                used_screenshot =
+                                    Self::blit_screenshot(&mut pixmap, shot, px, py, width, height);
+                                if used_screenshot {
+                                    eprintln!("[kapture-overlay] output '{active}': screenshot");
+                                } else {
+                                    eprintln!(
+                                        "[kapture-overlay] output '{active}': screenshot crop failed, using solid fallback"
+                                    );
+                                }
+                            } else {
+                                eprintln!(
+                                    "[kapture-overlay] output '{active}': geometry/transform mismatch (pw={pw} ph={ph} bw={width_i32} bh={height_i32} scale={scale} transform={:?}), using solid fallback",
+                                    info.transform
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !used_screenshot {
+                let color = tiny_skia::Color::from_rgba8(46, 46, 46, 255);
+                pixmap.fill(color);
+            }
 
             buffer.attach_to(surface.layer.wl_surface()).ok();
             surface
@@ -464,17 +710,27 @@ fn run(rx: mpsc::Receiver<Cmd>, ready_tx: mpsc::Sender<Result<(), String>>) -> R
     ready_tx
         .send(Ok(()))
         .map_err(|_| "overlay readiness channel closed".to_owned())?;
-    app.ready_sent = true;
 
     loop {
         // Process pending commands without blocking.
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
-                Cmd::Show(ack) => {
+                Cmd::Show {
+                    ack,
+                    screenshot,
+                    active_output,
+                } => {
                     app.visible = true;
+                    app.screenshot = screenshot;
+                    app.active_output = active_output;
                     eprintln!(
-                        "[kapture-overlay] show: outputs={}",
-                        app.output_state.outputs().count()
+                        "[kapture-overlay] show: outputs={} active={:?} screenshot={}",
+                        app.output_state.outputs().count(),
+                        app.active_output,
+                        app.screenshot.as_ref().map_or_else(
+                            || "none".to_owned(),
+                            |s| format!("{}x{}", s.width, s.height)
+                        )
                     );
                     app.ensure_surfaces(&qh);
                     eprintln!("[kapture-overlay] show: surfaces={}", app.surfaces.len());
