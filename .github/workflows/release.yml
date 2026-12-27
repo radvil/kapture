@@ -40,7 +40,6 @@ jobs:
           staging="kapture-${VERSION}-x86_64-unknown-linux-musl"
           mkdir -p "$staging"
           install -m 0755 target/x86_64-unknown-linux-musl/release/kapture "$staging/kapture"
-          install -m 0755 target/x86_64-unknown-linux-musl/release/kapture-helper "$staging/kapture-helper"
           install -m 0644 LICENSE-MIT LICENSE-APACHE README.md "$staging/"
           tar -czf "${staging}.tar.gz" "$staging"
           sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
