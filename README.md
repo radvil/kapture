@@ -10,8 +10,7 @@ A snapshot stores setting values/names/paths (not theme/plugin/font/wallpaper fi
 - No automatic backup before apply.
 - No export/import.
 - No tests in this repository (review policy is static/manual verification).
-- Login screen: Plasma Login Manager does not support themes. kapture only captures/applies allowlisted login config values (wallpaper/appearance-related settings) via a restricted helper.
-- Login-screen capture/apply may be incomplete without root access/helper setup; sudo may be refused and other categories still apply.
+- Login screen settings are not captured/applied.
 
 ## Commands
 
@@ -63,7 +62,7 @@ The installer:
 
 - checks for Linux on x86_64 and for `curl`, `tar`, and `sha256sum`/`shasum`,
 - downloads the pinned `v1.0.0` release tarball and verifies its SHA-256 checksum before installing anything,
-- installs `kapture` and `kapture-helper` as root-owned binaries in `/usr/local/bin` (via `sudo`), plus license files in `/usr/local/share/doc/kapture`,
+- installs `kapture` as a root-owned binary in `/usr/local/bin` (via `sudo`), plus license files in `/usr/local/share/doc/kapture`,
 - installs bash and fish shell completions for your user,
 - runs `kapture doctor` as a post-install check.
 
@@ -76,7 +75,7 @@ kapture --version
 kapture doctor
 ```
 
-Do **not** run the whole `kapture` command as root. Run `kapture` as your normal user; it elevates only the restricted login helper step via `sudo`.
+Run `kapture` as your normal user (not as root).
 
 ### Alternative: install from source
 
@@ -85,10 +84,7 @@ Requires a Rust toolchain:
 ```bash
 cargo build --workspace --release --locked
 sudo install -o root -g root -m 0755 target/release/kapture /usr/local/bin/kapture
-sudo install -o root -g root -m 0755 target/release/kapture-helper /usr/local/bin/kapture-helper
 ```
-
-Both binaries go to `/usr/local/bin`. `kapture-helper` must be **root-owned**: `sudo` runs it with elevated privileges, and a user-writable helper in `PATH` would be unsafe to run via `sudo`. (`cargo install --path crates/cli` installs only the main binary to `~/.cargo/bin`; install the helper root-owned as above as well.)
 
 ## Shell completions
 
@@ -100,24 +96,12 @@ kapture completions fish > ~/.config/fish/completions/kapture.fish
 kapture completions zsh  > "${fpath[1]}/_kapture"
 ```
 
-## Login helper (sudo)
-
-Login screen apply uses a restricted helper:
-
-```bash
-sudo kapture-helper login-apply
-```
-
-The helper accepts only allowlisted login config paths and JSON payload fields (`etc`, `var`). The normal `kapture apply` flow invokes it through `sudo` for the login-screen category only. If sudo/helper fails, kapture reports the failure and does not roll back other categories.
-
-For real use, install `kapture-helper` in a root-owned location (do not leave a user-writable helper on `PATH` for privileged use).
-
 ## Uninstall
 
-Remove the binaries and installed docs (adjust if you installed with Cargo instead):
+Remove the binary and installed docs (adjust if you installed with Cargo instead):
 
 ```bash
-sudo rm -f /usr/local/bin/kapture /usr/local/bin/kapture-helper
+sudo rm -f /usr/local/bin/kapture
 sudo rm -rf /usr/local/share/doc/kapture
 cargo uninstall kapture  # only if installed via cargo
 ```
@@ -129,11 +113,10 @@ rm -f ~/.local/share/bash-completion/completions/kapture
 rm -f ~/.config/fish/completions/kapture.fish
 ```
 
-Verify they are no longer on `PATH`:
+Verify it is no longer on `PATH`:
 
 ```bash
 which kapture
-which kapture-helper
 ```
 
 Optional: remove Kapture config/data/state:
@@ -150,12 +133,10 @@ rm -rf ~/.config/kapture ~/.local/share/kapture ~/.local/state/kapture
 
 ## Safety / manual recovery
 
-Before using apply/layout/login features on a real system:
+Before using apply/layout features on a real system:
 
 ```bash
 cp -a ~/.config ~/config-backup-$(date +%F)
-sudo cp -a /var/lib/plasmalogin ~/plasmalogin-backup
-[ -f /etc/plasmalogin.conf ] && sudo cp -a /etc/plasmalogin.conf ~/plasmalogin.conf.backup
 ```
 
 If panels/widgets break, restart Plasma shell:

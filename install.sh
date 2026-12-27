@@ -7,7 +7,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.0.0/install.sh | bash
 #
 # Downloads the pinned release tarball, verifies its SHA-256 checksum,
-# installs kapture + kapture-helper (root-owned) to /usr/local/bin,
+# installs kapture to /usr/local/bin,
 # installs bash and fish shell completions for the current user, and
 # runs `kapture doctor` as a post-install check.
 #
@@ -62,7 +62,6 @@ mkdir -p "$work/extract"
 tar -xzf "$work/${ASSET}.tar.gz" -C "$work/extract"
 src="$work/extract/$ASSET"
 [ -f "$src/kapture" ] || fail "release tarball does not contain kapture"
-[ -f "$src/kapture-helper" ] || fail "release tarball does not contain kapture-helper"
 
 # Install a file as root-owned when the destination directory is not
 # writable by the current user (the normal /usr/local/bin case); fall back
@@ -79,9 +78,8 @@ install_file() {
     fi
 }
 
-info "Installing binaries to ${INSTALL_DIR} (helper is root-owned)..."
+info "Installing binary to ${INSTALL_DIR}..."
 install_file "$src/kapture" "${INSTALL_DIR}/kapture" 0755
-install_file "$src/kapture-helper" "${INSTALL_DIR}/kapture-helper" 0755
 
 doc_dir="$(dirname "$INSTALL_DIR")/share/doc/kapture"
 install_file "$src/LICENSE-MIT" "${doc_dir}/LICENSE-MIT" 0644

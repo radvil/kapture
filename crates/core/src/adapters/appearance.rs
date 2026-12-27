@@ -602,10 +602,9 @@ impl Adapter for FontsAdapter {
     }
 }
 
-/// Returns all built-in appearance adapters in apply-safe order (global theme first).
+/// Returns all built-in appearance adapters in apply-safe order.
 pub fn all_appearance_adapters() -> Vec<Box<dyn Adapter>> {
     vec![
-        Box::new(GlobalThemeAdapter),
         Box::new(ColorSchemeAdapter),
         Box::new(ApplicationStyleAdapter),
         Box::new(PlasmaStyleAdapter),

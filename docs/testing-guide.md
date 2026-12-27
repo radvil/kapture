@@ -6,19 +6,14 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 
 ## 0. Safety first (before testing)
 
-**What this is:** Protects your current desktop/login setup so you can recover if an apply/reset/layout test goes wrong.
+**What this is:** Protects your current desktop setup so you can recover if an apply/reset/layout test goes wrong.
 
 **Steps**
 1. Back up your user KDE config:
    ```bash
    cp -a ~/.config ~/config-backup-$(date +%F)
    ```
-2. Back up login manager config (if present):
-   ```bash
-   sudo cp -a /var/lib/plasmalogin ~/plasmalogin-backup
-   [ -f /etc/plasmalogin.conf ] && sudo cp -a /etc/plasmalogin.conf ~/plasmalogin.conf.backup
-   ```
-3. Keep a terminal window open during layout/login tests.
+2. Keep a terminal window open during layout tests.
 4. Know the Plasma shell recovery command:
    ```bash
    systemctl --user start plasma-plasmashell.service
@@ -29,7 +24,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 - If something breaks later, you can restore files manually and restart Plasma shell.
 
 **Notes**
-- Avoid testing layout/login apply on your only working setup first. A spare user/VM is safer for milestone 4/5 behavior.
+- Avoid testing layout apply on your only working setup first. A spare user/VM is safer.
 - `kapture` makes no automatic backup before apply.
 
 ## 1. Build / install (smoke setup)
@@ -56,7 +51,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 
 ## 2. `doctor` (environment check)
 
-**What this is:** Checks Plasma version, required commands, and login-manager availability.
+**What this is:** Checks Plasma version and required commands.
 
 **Steps**
 1. Run:
@@ -73,7 +68,6 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 
 **If it fails/warns**
 - Install missing commands/packages shown by doctor.
-- Login-manager warnings mean login-screen capture/apply may be limited.
 
 ## 3. `save` (capture current setup)
 
@@ -200,7 +194,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 
 **What to expect**
 - Per-category `ok` / `issue` / `missing` style output and a summary.
-- Issues for empty/incomplete captured categories may appear on systems where some files are missing/empty (e.g. login config not readable).
+- Issues for empty/incomplete captured categories may appear on systems where some files are missing/empty.
 - This is a safety/inspection check; it does **not** modify your system.
 
 **Important**
@@ -219,7 +213,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 **What to expect**
 - A dry-run report listing categories as `applied` / `fallback` / `failed` / `skipped` with messages.
 - A summary line with counts.
-- No actual system changes (no sudo prompt for login apply during dry-run).
+- No actual system changes.
 
 **How to read statuses**
 - `applied` (green): would apply snapshot value.
@@ -248,11 +242,9 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 - Progress lines per category.
 - Apply report with per-category status and summary.
 - `status` updated to last applied snapshot after a real (non-dry-run) apply.
-- If login screen apply needs sudo, you may get a sudo prompt (only for the login-screen step).
 
 **If something fails**
 - Other categories may still be applied; check the report.
-- Login helper/sudo refusal is reported as a failed login-screen item and should not roll back other categories.
 - Use your safety snapshot / backups to recover.
 
 ## 12. `pin` / `unpin` (protect snapshots)
@@ -345,7 +337,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 - Confirmation prompt before doing anything.
 - On cancel: `Cancelled.`
 - On confirm: apply-like report showing what was reset/fell back/failed.
-- Some categories may report fallback/failed depending on environment (especially login screen without proper helper/sudo setup).
+- Some categories may report fallback/failed depending on environment.
 
 **Caution**
 - This changes your desktop settings. Test carefully.
@@ -372,30 +364,7 @@ This guide is for manual verification. Kapture has no automated tests; use a saf
 - Command prints a completion script to stdout (no error).
 - Invalid shell value returns a clear clap error listing supported shells.
 
-## 18. Login screen helper behavior (manual/advanced)
-
-**What this is:** Verifies the restricted sudo helper path used by login-screen apply.
-
-**Steps (safe checks)**
-1. Check helper help:
-   ```bash
-   cargo run -p kapture-helper -- --help
-   ```
-2. Try invalid command:
-   ```bash
-   cargo run -p kapture-helper -- nope
-   ```
-
-**What to expect**
-- Help/usage shows restricted commands (`login-read`, `login-apply`).
-- Unknown command returns a clear error and non-zero exit.
-
-**Real apply (only on test system, with care)**
-- `kapture apply` may call `sudo kapture-helper login-apply` for login-screen category.
-- If sudo is denied or helper missing, apply report should show login-screen failure but other categories should remain applied.
-- Do not test this on a machine you cannot recover.
-
-## 19. Snapshot limit behavior (manual)
+## 18. Snapshot limit behavior (manual)
 
 **What this is:** Confirms max-snapshot handling.
 

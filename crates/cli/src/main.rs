@@ -19,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Check Plasma version, required commands, and login manager availability.
+    /// Check Plasma version and required commands.
     Doctor,
     /// Save the current setup as a named snapshot.
     Save {
@@ -333,10 +333,6 @@ fn run_upgrade(check_only: bool) -> Result<(), kapture_core::error::CoreError> {
         install_dir.display()
     );
     install_binary(&src_dir.join("kapture"), &install_dir.join("kapture"))?;
-    install_binary(
-        &src_dir.join("kapture-helper"),
-        &install_dir.join("kapture-helper"),
-    )?;
 
     let completion_failures = refresh_completions(&install_dir.join("kapture"));
     if completion_failures.is_empty() {

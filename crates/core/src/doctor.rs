@@ -67,7 +67,6 @@ pub fn run_doctor() -> DoctorReport {
     let mut checks = Vec::new();
     checks.push(check_plasma_version());
     checks.extend(check_required_commands());
-    checks.extend(check_login_manager());
     DoctorReport { checks }
 }
 
@@ -162,54 +161,6 @@ fn check_qdbus() -> CheckResult {
         "command: qdbus6/qdbus",
         "neither qdbus6 nor qdbus was found in PATH (required for D-Bus/KWin operations)",
     )
-}
-
-fn check_login_manager() -> Vec<CheckResult> {
-    let mut results = Vec::new();
-
-    match find_command("plasmalogin") {
-        Some(path) => results.push(CheckResult::ok(
-            "login manager: plasmalogin",
-            path.display().to_string(),
-        )),
-        None => results.push(CheckResult::warning(
-            "login manager: plasmalogin",
-            "plasmalogin binary not found in PATH (login-screen apply requires Plasma Login Manager)",
-        )),
-    }
-
-    let etc = Path::new("/etc/plasmalogin.conf");
-    results.push(check_path("login manager: /etc/plasmalogin.conf", etc));
-
-    let var_dir = Path::new("/var/lib/plasmalogin");
-    results.push(check_path("login manager: /var/lib/plasmalogin", var_dir));
-
-    results
-}
-
-fn check_path(name: &str, path: &Path) -> CheckResult {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            let kind = if meta.is_dir() {
-                "directory"
-            } else if meta.is_file() {
-                "file"
-            } else {
-                "path"
-            };
-            CheckResult::ok(name, format!("{kind} exists: {}", path.display()))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => CheckResult::warning(
-            name,
-            format!(
-                "not found: {} (may appear after Plasma Login Manager is configured)",
-                path.display()
-            ),
-        ),
-        Err(err) => {
-            CheckResult::warning(name, format!("could not inspect {}: {err}", path.display()))
-        }
-    }
 }
 
 fn find_command(command: &str) -> Option<PathBuf> {
