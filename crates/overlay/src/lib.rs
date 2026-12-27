@@ -83,6 +83,11 @@ impl Default for DefaultLoaderRenderer {
 impl DefaultLoaderRenderer {
     /// Build from the terminal palette if detectable, else fixed orange.
     pub fn from_terminal() -> Self {
+        Self::from_terminal_theme("dark")
+    }
+
+    pub fn from_terminal_theme(theme: &str) -> Self {
+        let bg = overlay_background_for_theme(theme);
         if let Some(palette) = load_terminal_palette() {
             if std::env::var_os("KAPTURE_OVERLAY_DEBUG").is_some() {
                 eprintln!(
@@ -90,19 +95,30 @@ impl DefaultLoaderRenderer {
                     palette.background, palette.head, palette.dot_head
                 );
             }
-            let bg = (0, 0, 0);
+            let blend = (bg.0, bg.1, bg.2);
             return Self {
-                background: (0, 0, 0, 255),
-                bar_stops: gradient(palette.head, bg, &[0.0, 0.16, 0.34, 0.52, 0.70, 0.86, 1.0]),
-                dot_stops: gradient(palette.dot_head, bg, &[0.0, 0.3, 0.55, 0.8]),
+                background: bg,
+                bar_stops: gradient(
+                    palette.head,
+                    blend,
+                    &[0.0, 0.16, 0.34, 0.52, 0.70, 0.86, 1.0],
+                ),
+                dot_stops: gradient(palette.dot_head, blend, &[0.0, 0.3, 0.55, 0.8]),
             };
         }
         Self {
             // Fallback when not on Alacritty / config missing or partial.
-            background: (0, 0, 0, 255),
+            background: bg,
             bar_stops: FALLBACK_BAR_STOPS.to_vec(),
             dot_stops: FALLBACK_DOT_STOPS.to_vec(),
         }
+    }
+}
+
+fn overlay_background_for_theme(theme: &str) -> (u8, u8, u8, u8) {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "light" => (0xf1, 0xf1, 0xf1, 255),
+        _ => (0x00, 0x00, 0x00, 255),
     }
 }
 
@@ -596,6 +612,7 @@ pub struct OverlayShellHook {
     handle: std::sync::Mutex<Option<OverlayHandle>>,
     fade_in: Duration,
     fade_out: Duration,
+    overlay_theme: String,
 }
 
 impl OverlayShellHook {
@@ -604,10 +621,15 @@ impl OverlayShellHook {
     }
 
     pub fn with_fades(fade_in: Duration, fade_out: Duration) -> Self {
+        Self::with_theme(fade_in, fade_out, "dark".to_owned())
+    }
+
+    pub fn with_theme(fade_in: Duration, fade_out: Duration, overlay_theme: String) -> Self {
         Self {
             handle: std::sync::Mutex::new(None),
             fade_in: clamp_fade(fade_in),
             fade_out: clamp_fade(fade_out),
+            overlay_theme,
         }
     }
 }
@@ -620,7 +642,11 @@ impl Default for OverlayShellHook {
 
 impl ShellRestartHook for OverlayShellHook {
     fn begin(&self, progress: &dyn ProgressSink) -> bool {
-        match OverlayHandle::start_with_fades(self.fade_in, self.fade_out) {
+        match OverlayHandle::start_with_renderer_and_fades(
+            DefaultLoaderRenderer::from_terminal_theme(&self.overlay_theme),
+            self.fade_in,
+            self.fade_out,
+        ) {
             Ok(handle) => match handle.show() {
                 Ok(()) => {
                     if let Ok(mut guard) = self.handle.lock() {

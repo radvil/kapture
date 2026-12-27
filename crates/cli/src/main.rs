@@ -57,6 +57,9 @@ enum Command {
         /// Skip interactive prompts and proceed
         #[arg(short = 'y', long = "yes")]
         yes: bool,
+        /// Overlay theme: dark or light
+        #[arg(long)]
+        theme: Option<String>,
     },
     /// Pin a snapshot.
     Pin { name: String },
@@ -77,6 +80,9 @@ enum Command {
         /// Skip the GUI overlay/loader
         #[arg(long)]
         no_overlay: bool,
+        /// Overlay theme: dark or light
+        #[arg(long)]
+        theme: Option<String>,
     },
     /// Update kapture itself to the latest release.
     Upgrade {
@@ -95,6 +101,9 @@ enum Command {
         /// Fade-out duration in milliseconds (overrides config fadeOutMs)
         #[arg(long)]
         fade_out_ms: Option<u64>,
+        /// Overlay theme: dark or light
+        #[arg(long)]
+        theme: Option<String>,
     },
     /// Generate shell completion script.
     Completions {
@@ -142,7 +151,8 @@ fn main() -> ExitCode {
             no_overlay,
             skip,
             yes,
-        } => run_apply(&name, dry_run, no_overlay, &skip, yes),
+            theme,
+        } => run_apply(&name, dry_run, no_overlay, &skip, yes, theme.as_deref()),
         Command::Pin { name } => run_pin(&name, true),
         Command::Unpin { name } => run_pin(&name, false),
         Command::Rename { old, new } => run_rename(&old, &new),
@@ -150,13 +160,14 @@ fn main() -> ExitCode {
         Command::Status => run_status(),
         Command::Diff { name, other } => run_diff(&name, other.as_deref()),
         Command::Check { name } => run_check(&name),
-        Command::Reset { no_overlay } => run_reset(no_overlay),
+        Command::Reset { no_overlay, theme } => run_reset(no_overlay, theme.as_deref()),
         Command::Upgrade { check } => run_upgrade(check),
         Command::ShowLoader {
             duration,
             fade_in_ms,
             fade_out_ms,
-        } => run_show_loader(duration, fade_in_ms, fade_out_ms),
+            theme,
+        } => run_show_loader(duration, fade_in_ms, fade_out_ms, theme.as_deref()),
         Command::Completions { shell } => {
             run_completions(shell);
             Ok(())
@@ -177,11 +188,12 @@ fn run_doctor() {
     print_report(&report);
 }
 
-fn overlay_fades(store: &Store) -> (std::time::Duration, std::time::Duration) {
+fn overlay_settings(store: &Store) -> (std::time::Duration, std::time::Duration, String) {
     let cfg = store.load_config().unwrap_or_default();
     (
         std::time::Duration::from_millis(cfg.fade_in_ms),
         std::time::Duration::from_millis(cfg.fade_out_ms),
+        cfg.overlay_theme,
     )
 }
 
@@ -189,6 +201,7 @@ fn run_show_loader(
     duration: f64,
     fade_in_ms: Option<u64>,
     fade_out_ms: Option<u64>,
+    theme: Option<&str>,
 ) -> Result<(), kapture_core::error::CoreError> {
     if !duration.is_finite() || duration <= 0.0 {
         return Err(kapture_core::error::CoreError::Message(
@@ -197,23 +210,29 @@ fn run_show_loader(
     }
     let duration = duration.min(10.0);
     println!("{} Starting overlay...", ui::info_prefix());
-    let (mut fade_in, mut fade_out) = match store() {
-        Ok(store) => overlay_fades(&store),
+    let (mut fade_in, mut fade_out, mut overlay_theme) = match store() {
+        Ok(store) => overlay_settings(&store),
         Err(_) => (
             std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
             std::time::Duration::from_millis(kapture_core::config::DEFAULT_FADE_MS),
+            kapture_core::config::DEFAULT_OVERLAY_THEME.to_owned(),
         ),
     };
+    if let Some(t) = theme {
+        t.clone_into(&mut overlay_theme);
+    }
     if let Some(ms) = fade_in_ms {
         fade_in = std::time::Duration::from_millis(ms);
     }
     if let Some(ms) = fade_out_ms {
         fade_out = std::time::Duration::from_millis(ms);
     }
-    let handle =
-        kapture_overlay::OverlayHandle::start_with_fades(fade_in, fade_out).map_err(|e| {
-            kapture_core::error::CoreError::Message(format!("overlay start failed: {e}"))
-        })?;
+    let handle = kapture_overlay::OverlayHandle::start_with_renderer_and_fades(
+        kapture_overlay::DefaultLoaderRenderer::from_terminal_theme(&overlay_theme),
+        fade_in,
+        fade_out,
+    )
+    .map_err(|e| kapture_core::error::CoreError::Message(format!("overlay start failed: {e}")))?;
     handle.show().map_err(|e| {
         kapture_core::error::CoreError::Message(format!("overlay show failed: {e}"))
     })?;
@@ -859,6 +878,7 @@ fn run_apply(
     no_overlay: bool,
     skip: &[String],
     yes: bool,
+    theme: Option<&str>,
 ) -> Result<(), kapture_core::error::CoreError> {
     let store = store()?;
 
@@ -991,8 +1011,12 @@ fn run_apply(
         "Applying snapshot..."
     });
     let noop_hook = kapture_core::progress::NoopShellRestartHook;
-    let (fade_in, fade_out) = overlay_fades(&store);
-    let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
+    let (fade_in, fade_out, mut overlay_theme) = overlay_settings(&store);
+    if let Some(t) = theme {
+        t.clone_into(&mut overlay_theme);
+    }
+    let overlay_hook =
+        kapture_overlay::OverlayShellHook::with_theme(fade_in, fade_out, overlay_theme);
     let hook: &dyn kapture_core::progress::ShellRestartHook = if dry_run || no_overlay {
         &noop_hook
     } else {
@@ -1240,7 +1264,7 @@ fn run_check(name: &str) -> Result<(), kapture_core::error::CoreError> {
     Ok(())
 }
 
-fn run_reset(no_overlay: bool) -> Result<(), kapture_core::error::CoreError> {
+fn run_reset(no_overlay: bool, theme: Option<&str>) -> Result<(), kapture_core::error::CoreError> {
     let ok = Confirm::new("Reset all categories to KDE defaults?")
         .with_default(false)
         .prompt()
@@ -1289,8 +1313,12 @@ fn run_reset(no_overlay: bool) -> Result<(), kapture_core::error::CoreError> {
 
     let progress = ui::ApplyProgress::new("Resetting to KDE defaults...");
     let noop_hook = kapture_core::progress::NoopShellRestartHook;
-    let (fade_in, fade_out) = overlay_fades(&store);
-    let overlay_hook = kapture_overlay::OverlayShellHook::with_fades(fade_in, fade_out);
+    let (fade_in, fade_out, mut overlay_theme) = overlay_settings(&store);
+    if let Some(t) = theme {
+        t.clone_into(&mut overlay_theme);
+    }
+    let overlay_hook =
+        kapture_overlay::OverlayShellHook::with_theme(fade_in, fade_out, overlay_theme);
     let hook: &dyn kapture_core::progress::ShellRestartHook = if no_overlay {
         &noop_hook
     } else {
