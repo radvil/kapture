@@ -54,8 +54,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz.sha256" \
-            --title "kapture $GITHUB_REF_NAME" \
-            --generate-notes
+          assets=(
+            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+            "kapture-${VERSION}-x86_64-unknown-linux-musl.tar.gz.sha256"
+          )
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --title "kapture $GITHUB_REF_NAME" --generate-notes
+          fi
