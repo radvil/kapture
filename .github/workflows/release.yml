@@ -40,6 +40,11 @@ jobs:
           staging="kapture-${VERSION}-x86_64-unknown-linux-musl"
           mkdir -p "$staging"
           install -m 0755 target/x86_64-unknown-linux-musl/release/kapture "$staging/kapture"
+          # Backward compat: old kapture binaries (<=1.1.1) try to install
+          # kapture-helper during `kapture upgrade`. Ship a harmless stub so
+          # those upgraders can bootstrap to this version.
+          printf '%s\n' '#!/bin/sh' 'echo "kapture-helper is no longer used; you can remove /usr/local/bin/kapture-helper" >&2' 'exit 0' > "$staging/kapture-helper"
+          chmod 0755 "$staging/kapture-helper"
           install -m 0644 LICENSE-MIT LICENSE-APACHE README.md "$staging/"
           tar -czf "${staging}.tar.gz" "$staging"
           sha256sum "${staging}.tar.gz" > "${staging}.tar.gz.sha256"
