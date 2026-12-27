@@ -19,7 +19,7 @@
 set -eu
 
 REPO="radvil/kapture"
-VERSION="${1:-${KAPTURE_VERSION:-1.1.0}}"
+VERSION="${1:-${KAPTURE_VERSION:-1.1.1}}"
 INSTALL_DIR="${KAPTURE_INSTALL_DIR:-/usr/local/bin}"
 ASSET="kapture-${VERSION}-x86_64-unknown-linux-musl"
 BASE_URL="${KAPTURE_BASE_URL:-https://github.com/${REPO}/releases/download/v${VERSION}}"

@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "kapture"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "clap",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "kapture-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "directories",
@@ -560,14 +560,14 @@ dependencies = [
 
 [[package]]
 name = "kapture-helper"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "kapture-overlay"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "kapture-core",
  "rustix 0.38.44",
