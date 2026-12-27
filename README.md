@@ -51,11 +51,11 @@ Recommended: the one-line installer (prebuilt static Linux x86_64 binaries, chec
 The same command works in both bash and fish (fish pipes the script to `bash`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.1.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.2.0/install.sh | bash
 ```
 
 ```fish
-curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.1.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/radvil/kapture/v1.2.0/install.sh | bash
 ```
 
 The installer:
