@@ -22,18 +22,18 @@ kapture list
 kapture show <name> [--json]
 kapture remove <name>
 kapture update <name>
-kapture apply <name> [--dry-run]
+kapture apply <name> [--dry-run] [-y|--yes] [--no-overlay] [--skip <id,...>] [--theme dark|light]
 kapture diff <name> [other]
 kapture status
 kapture check <name>
-kapture reset
+kapture reset [--no-overlay] [--theme dark|light]
 kapture pin <name>
 kapture unpin <name>
 kapture rename <old> <new>
 kapture copy <name> <new>
 kapture completions <bash|zsh|fish|...>
 kapture upgrade [--check]   # update kapture itself to the latest release
-kapture show-loader --duration <seconds> [--fade-in-ms <ms>] [--fade-out-ms <ms>]  # debug overlay preview
+kapture show-loader --duration <seconds> [--fade-in-ms <ms>] [--fade-out-ms <ms>] [--theme dark|light]  # debug overlay preview
 ```
 
 Notes:
@@ -41,7 +41,10 @@ Notes:
 - Default snapshot limit: 10 (`maxSnapshots` in config). When full, save/apply-save prompts to delete the oldest unpinned snapshot.
 - Overlay fade durations are configurable in config via `fadeInMs`/`fadeOutMs` (both default 400).
 - `apply --dry-run` prints planned changes only.
-- `apply` can optionally save the current setup first.
+- `apply` can optionally save the current setup first (skipped with `-y/--yes`).
+- `apply --no-overlay` / `reset --no-overlay` skips the GUI overlay.
+- `apply --skip <id,...>` skips selected categories (e.g. `--skip wallpaper,panel-layout`).
+- Overlay theme: `--theme dark|light` or `overlayTheme` in config (`dark` default, `light` = `#f1f1f1`).
 
 ## Install
 
